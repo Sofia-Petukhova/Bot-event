@@ -1,0 +1,59 @@
+from __future__ import annotations
+
+from datetime import date, datetime, time
+
+from .recurrence import PERIOD_DAYS
+
+DESCRIPTION_FIELDS = ("title", "room", "teacher", "lesson_type", "place", "note")
+_CLOCK_DATE = date(2000, 1, 1)
+
+
+def local_time(value: str) -> time:
+    parsed = time.fromisoformat(value)
+    if parsed.tzinfo is not None:
+        raise ValueError("Укажите местное время без смещения.")
+    return parsed
+
+
+def format_time(value: time) -> str:
+    if value.second == 0 and value.microsecond == 0:
+        return value.isoformat(timespec="minutes")
+    return value.isoformat()
+
+
+def validate_title(title: str) -> None:
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("Укажите название.")
+
+
+def validate_entry(
+    kind: str,
+    title: str,
+    period: str,
+    first: date,
+    until: date | None,
+    start: time,
+    end: time | None,
+) -> None:
+    validate_title(title)
+    if kind not in ("class", "event"):
+        raise ValueError("Неизвестный вид записи.")
+    if period not in PERIOD_DAYS or (kind == "class" and period == "daily"):
+        raise ValueError("Этот период повторения недоступен для записи.")
+    if until is not None and until < first:
+        raise ValueError("Последний день серии предшествует первому.")
+    if kind == "class" and end is None:
+        raise ValueError("Укажите время окончания пары.")
+    if end is not None and end == start:
+        raise ValueError("Время начала и окончания должны различаться.")
+
+
+def shifted_end(start: str, end: str | None, new_start: str) -> str | None:
+    if end is None:
+        return None
+    # Taking the clock time after the shift also handles lessons crossing midnight.
+    duration = datetime.combine(_CLOCK_DATE, local_time(end)) - datetime.combine(
+        _CLOCK_DATE, local_time(start)
+    )
+    moved_end = datetime.combine(_CLOCK_DATE, local_time(new_start)) + duration
+    return format_time(moved_end.time())
