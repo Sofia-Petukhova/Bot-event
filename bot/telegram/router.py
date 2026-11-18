@@ -1,0 +1,161 @@
+from aiogram import F, Router
+from aiogram.enums import ChatType
+from aiogram.filters import CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+
+from . import forms
+from .calendar import parse_day
+from .navigation import Navigation
+from .records import Records, parse_id
+from .views import SECTION_LABELS
+from .workflow import Workflow
+
+MENU = {"Сегодня", "Выбрать дату", "Дела", *SECTION_LABELS.values()}
+
+
+class TelegramDialogs:
+    def __init__(self, app):
+        self.app = app
+        self.navigation = Navigation(app)
+        self.records = Records(app)
+        self.workflow = Workflow(app, self.navigation, self.records)
+
+    async def receive_message(self, message: Message, state: FSMContext):
+        owner = message.from_user.id
+        zone = self.app.zone(owner)
+        draft = (await state.get_data()).get("flow", {})
+        phase = draft.get("phase")
+        value = message.text.strip() if message.text else ""
+        if phase == "zone":
+            await self.navigation.save_zone(message, state, owner, value)
+            return
+        if not zone:
+            await self.navigation.start(message, state)
+            return
+        local_now = self.navigation.local_now(zone)
+        if phase == "field" and value not in MENU:
+            field = draft["field"]
+            if field == "period" or (
+                field == "lesson_type" and not draft.get("custom")
+            ):
+                await message.answer("Выберите значение кнопкой под вопросом.")
+            else:
+                await forms.accept_value(message, state, draft, value)
+            return
+        if phase == "browse" and value not in MENU:
+            await self.workflow.selected_day(
+                message, state, draft, owner, local_now, value
+            )
+            return
+        if value == "Сегодня":
+            await state.clear()
+            await self.navigation.agenda(
+                message, owner, local_now.date(), local_now, today=True
+            )
+        elif value == "Выбрать дату":
+            await self.navigation.calendar(message, state, {}, local_now.date())
+        elif value == "Дела":
+            await state.clear()
+            await self.navigation.task_list(message, owner, local_now)
+        elif value in SECTION_LABELS.values():
+            await state.clear()
+            kind = next(
+                kind for kind, title in SECTION_LABELS.items() if title == value
+            )
+            await self.navigation.agenda(
+                message, owner, local_now.date(), local_now, kind=kind
+            )
+        else:
+            description = (
+                "Выберите действие кнопкой под последним сообщением."
+                if phase
+                else "Выберите раздел в меню."
+            )
+            await message.answer(description)
+
+    async def receive_callback(self, callback: CallbackQuery, state: FSMContext):
+        result = None
+        try:
+            result = await self.dispatch_callback(callback, state)
+        except (LookupError, ValueError) as error:
+            result = (
+                str(error) if isinstance(error, ValueError) else "Запись недоступна."
+            )
+        finally:
+            await callback.answer(result)
+
+    async def dispatch_callback(self, callback, state):
+        message = callback.message
+        owner = callback.from_user.id
+        action, *payload = (callback.data or "").split(":")
+        if action == "noop":
+            return None
+        zone = self.app.zone(owner)
+        if action == "done" and len(payload) == 1 and zone:
+            self.app.complete(owner, parse_id(payload[0]))
+            return "✅ Выполнено"
+        if not isinstance(message, Message):
+            return "Кнопка недоступна."
+        if action == "f" and len(payload) >= 2:
+            draft = (await state.get_data()).get("flow", {})
+            if draft.get("token") != payload[0]:
+                return "Эта кнопка уже не действует."
+            return await self.workflow.flow_callback(
+                message, state, owner, zone, draft, payload[1:]
+            )
+        if not zone:
+            return "Сначала укажите часовой пояс через /start."
+        local_now = self.navigation.local_now(zone)
+        if action == "new" and payload in (["task"], ["class"], ["event"]):
+            await self.workflow.start_new(message, state, payload[0])
+        elif action == "tasks" and payload in (["open"], ["done"]):
+            await state.clear()
+            await self.navigation.task_list(
+                message, owner, local_now, done=payload[0] == "done"
+            )
+        elif action == "task" and len(payload) == 2 and payload[1] in {"0", "1"}:
+            await state.clear()
+            return await self.records.task_card(
+                message,
+                owner,
+                local_now,
+                parse_id(payload[0]),
+                payload[1] == "1",
+                edit=False,
+                state=state,
+            )
+        elif action == "edit-task" and len(payload) == 1:
+            return await self.records.task_card(
+                message,
+                owner,
+                local_now,
+                parse_id(payload[0]),
+                False,
+                edit=True,
+                state=state,
+            )
+        elif (
+            action == "pick"
+            and len(payload) == 2
+            and payload[0] in {"all", *SECTION_LABELS}
+        ):
+            kind = None if payload[0] == "all" else payload[0]
+            await self.navigation.calendar(
+                message, state, {"kind": kind}, parse_day(payload[1])
+            )
+        elif action == "entry" and len(payload) == 4:
+            await state.clear()
+            return await self.records.entry_action(message, state, owner, payload)
+        return None
+
+
+def build_router(app) -> Router:
+    dialogs = TelegramDialogs(app)
+    router = Router(name="personal-planner")
+    router.message.filter(F.chat.type == ChatType.PRIVATE, F.from_user)
+    router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
+    router.message.register(dialogs.navigation.start, CommandStart())
+    router.message.register(dialogs.receive_message)
+    router.callback_query.register(dialogs.receive_callback)
+    return router
