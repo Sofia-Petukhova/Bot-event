@@ -1,4 +1,4 @@
-"""Domain packages can be imported independently of storage and Telegram."""
+"""Check import boundaries and cycles."""
 
 import ast
 from importlib.util import resolve_name
@@ -11,11 +11,14 @@ DOMAINS = {"schedule", "tasks", "reminders"}
 def imports(path):
     parts = path.relative_to(ROOT).with_suffix("").parts
     package = ".".join(parts[:-1])
-    for node in ast.walk(ast.parse(path.read_text())):
+    source = path.read_text(encoding="utf-8")
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             yield from (alias.name for alias in node.names)
         if isinstance(node, ast.ImportFrom):
-            target = resolve_name("." * node.level + (node.module or ""), package)
+            target = resolve_name(
+                "." * node.level + (node.module or ""), package
+            )
             if node.module:
                 yield target
             yield from (f"{target}.{alias.name}" for alias in node.names)
@@ -28,9 +31,13 @@ def test_domains_and_application_do_not_depend_on_adapters():
             continue
         blocked = {"aiogram", "sqlite3", "bot.db", "bot.telegram", "bot.main"}
         if group in DOMAINS:
-            blocked |= {"bot.application"} | {"bot." + d for d in DOMAINS - {group}}
+            blocked |= {"bot.application"} | {
+                "bot." + d for d in DOMAINS - {group}
+            }
         for name in imports(path):
-            assert all(name != b and not name.startswith(b + ".") for b in blocked), (
+            assert all(
+                name != b and not name.startswith(b + ".") for b in blocked
+            ), (
                 path,
                 name,
             )
@@ -49,7 +56,11 @@ def test_internal_modules_have_no_import_cycles():
     for module, path in files.items():
         graph.add(
             module,
-            *(name for name in imports(path) if name in files and name != module),
+            *(
+                name
+                for name in imports(path)
+                if name in files and name != module
+            ),
         )
     list(graph.static_order())
 
@@ -63,4 +74,6 @@ def test_application_imports_only_public_domain_interfaces():
     }
     for path in (ROOT / "bot/application").rglob("*.py"):
         for name in imports(path):
-            assert not any(name == m or name.startswith(m + ".") for m in internals)
+            assert not any(
+                name == m or name.startswith(m + ".") for m in internals
+            )

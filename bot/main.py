@@ -16,12 +16,12 @@ from bot.telegram import build_router
 from bot.telegram.delivery import TelegramSender
 
 
-def bot_token():
+def bot_token() -> str:
     value = os.environ.get("BOT_TOKEN")
     if not value:
         path = Path(".env")
         if path.is_file():
-            for line in path.read_text().splitlines():
+            for line in path.read_text(encoding="utf-8-sig").splitlines():
                 key, _, raw = line.partition("=")
                 if key.strip() == "BOT_TOKEN":
                     value = raw.strip().strip("\"'")

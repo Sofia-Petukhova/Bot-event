@@ -6,7 +6,10 @@ build-backend = "setuptools.build_meta"
 name = "bot-event"
 version = "0.1.0"
 requires-python = ">=3.9"
-dependencies = ["aiogram>=3.13,<3.23"]
+dependencies = [
+    "aiogram>=3.13,<4",
+    "tzdata",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "ruff>=0.8"]
