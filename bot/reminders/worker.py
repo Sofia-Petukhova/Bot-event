@@ -3,12 +3,14 @@
 import asyncio
 import logging
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
+
+from bot.clock import utc_now
 
 logger = logging.getLogger(__name__)
 
 
-async def run_worker(connect, send, *, queue) -> None:
+async def run_worker(connect, send, *, queue, clock=utc_now) -> None:
     """Deliver reminders as the sole worker for this queue."""
     with closing(connect()) as conn, conn:
         interrupted = queue.recover_interrupted(conn)
@@ -19,14 +21,16 @@ async def run_worker(connect, send, *, queue) -> None:
 
     while True:
         with closing(connect()) as conn, conn:
-            notice = queue.claim_due(conn, datetime.now(timezone.utc))
+            notice = queue.claim_due(conn, clock())
         if notice is None:
             await asyncio.sleep(1)
             continue
 
         try:
             if notice["kind"] == "task":
-                await send(notice["owner"], notice["text"], task_id=int(notice["key"]))
+                await send(
+                    notice["owner"], notice["text"], task_id=int(notice["key"])
+                )
             else:
                 await send(notice["owner"], notice["text"])
         except asyncio.CancelledError:
@@ -45,9 +49,7 @@ async def run_worker(connect, send, *, queue) -> None:
                         exc_info=True,
                     )
                 else:
-                    retry_at = datetime.now(timezone.utc) + timedelta(
-                        seconds=max(1, delay)
-                    )
+                    retry_at = clock() + timedelta(seconds=max(1, delay))
                     queue.retry(conn, notice["id"], retry_at)
         else:
             with closing(connect()) as conn, conn:

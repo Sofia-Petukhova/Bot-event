@@ -31,7 +31,9 @@ def test_worker_only_sends_current_notifications_and_passes_task_id(connect):
     notices = [(past, "Дело"), (future, "Следующее напоминание")]
     with closing(connect()) as conn, conn:
         reminders.replace(conn, 123, "task", "7", notices)
-        reminders.replace(conn, 123, "event", "8:2026-11-27", [(past, "Встреча")])
+        reminders.replace(
+            conn, 123, "event", "8:2026-11-27", [(past, "Встреча")]
+        )
         reminders.replace(conn, 999, "task", "9", [(past, "Отменённое дело")])
         reminders.replace(conn, 999, "task", "9", [])
 
@@ -41,7 +43,9 @@ def test_worker_only_sends_current_notifications_and_passes_task_id(connect):
         deliveries.append((owner, text, task_id))
 
     async def check():
-        worker = asyncio.create_task(run_worker(connect, send, queue=reminders))
+        worker = asyncio.create_task(
+            run_worker(connect, send, queue=reminders)
+        )
         try:
             for _ in range(50):
                 if len(deliveries) == 2:
@@ -49,7 +53,9 @@ def test_worker_only_sends_current_notifications_and_passes_task_id(connect):
                 await asyncio.sleep(0.01)
             with closing(connect()) as conn, conn:
                 reminders.replace(conn, 123, "task", "7", notices)
-                result = conn.execute("SELECT text, status FROM reminders").fetchall()
+                result = conn.execute(
+                    "SELECT text, status FROM reminders"
+                ).fetchall()
             assert {tuple(row) for row in result} == {
                 ("Дело", "sent"),
                 ("Встреча", "sent"),
@@ -78,7 +84,9 @@ def test_cancelling_an_in_flight_reminder_prevents_a_retry(connect):
             attempted.set()
             raise RateLimit
 
-        worker = asyncio.create_task(run_worker(connect, send, queue=reminders))
+        worker = asyncio.create_task(
+            run_worker(connect, send, queue=reminders)
+        )
         try:
             await asyncio.wait_for(attempted.wait(), timeout=1)
             with closing(connect()) as conn:
@@ -112,7 +120,9 @@ def test_worker_records_delivery_failure_and_only_retries_known_rejection(
             attempted.set()
             raise error
 
-        worker = asyncio.create_task(run_worker(connect, send, queue=reminders))
+        worker = asyncio.create_task(
+            run_worker(connect, send, queue=reminders)
+        )
         try:
             await asyncio.wait_for(attempted.wait(), timeout=1)
             with closing(connect()) as conn, conn:
@@ -132,7 +142,9 @@ def test_worker_records_delivery_failure_and_only_retries_known_rejection(
     asyncio.run(check())
 
 
-def test_worker_restart_recovers_interrupted_delivery_and_keeps_retry_time(connect):
+def test_worker_restart_recovers_interrupted_delivery_and_keeps_retry_time(
+    connect,
+):
     now = datetime.now(timezone.utc)
     past = now - timedelta(minutes=1)
     retry_at = now + timedelta(minutes=30)
@@ -148,8 +160,7 @@ def test_worker_restart_recovers_interrupted_delivery_and_keeps_retry_time(conne
         for key, label in notices.items():
             reminders.ensure(conn, 123, "task", key, [(past, label)])
 
-    # Commit each claim as the worker does, then close the connection before
-    # recording the fourth result to simulate an abrupt process exit.
+    # Commit each claim. Simulate a crash before the fourth result.
     with closing(connect()) as conn, conn:
         sent = reminders.claim_due(conn, now)
         reminders.finish(conn, sent["id"], "sent")
@@ -172,7 +183,9 @@ def test_worker_restart_recovers_interrupted_delivery_and_keeps_retry_time(conne
             deliveries.append((owner, text, task_id))
             delivered.set()
 
-        worker = asyncio.create_task(run_worker(connect, send, queue=reminders))
+        worker = asyncio.create_task(
+            run_worker(connect, send, queue=reminders)
+        )
         try:
             await asyncio.wait_for(delivered.wait(), timeout=1)
             with closing(connect()) as conn, conn:
@@ -197,6 +210,37 @@ def test_worker_restart_recovers_interrupted_delivery_and_keeps_retry_time(conne
     assert deliveries == [(123, "К отправке", 5)]
 
     with closing(connect()) as conn, conn:
-        assert reminders.claim_due(conn, retry_at - timedelta(seconds=1)) is None
+        assert (
+            reminders.claim_due(conn, retry_at - timedelta(seconds=1)) is None
+        )
     with closing(connect()) as conn, conn:
         assert reminders.claim_due(conn, retry_at)["text"] == "Отложено"
+
+
+def test_worker_uses_application_clock_for_claim_and_retry(connect):
+    now = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    with closing(connect()) as conn, conn:
+        reminders.ensure(conn, 1, "task", "7", [(now, "Доклад")])
+
+    async def scenario():
+        attempted = asyncio.Event()
+
+        async def send(owner, text, task_id=None):
+            attempted.set()
+            raise RateLimit
+
+        worker = asyncio.create_task(
+            run_worker(connect, send, queue=reminders, clock=lambda: now)
+        )
+        try:
+            await asyncio.wait_for(attempted.wait(), timeout=1)
+        finally:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
+
+    asyncio.run(scenario())
+    with closing(connect()) as conn:
+        row = conn.execute("SELECT * FROM reminders").fetchone()
+        assert row["next_attempt_at"] == now.timestamp() + 30
+        assert row["status"] == "pending"

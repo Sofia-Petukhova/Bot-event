@@ -5,8 +5,7 @@ import logging
 import os
 from pathlib import Path
 
-from aiogram import Bot, Dispatcher, F
-from aiogram.enums import ChatType
+from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import SimpleEventIsolation
 
 from bot.bootstrap import build_app
@@ -31,14 +30,11 @@ def bot_token() -> str:
     return value
 
 
-async def serve():
+async def serve() -> None:
     bot = Bot(bot_token())
     app = build_app(os.environ.get("BOT_DB", "data/bot.sqlite3"))
     dp = Dispatcher(events_isolation=SimpleEventIsolation())
-    router = build_router(app)
-    router.message.filter(F.chat.type == ChatType.PRIVATE)
-    router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
-    dp.include_router(router)
+    dp.include_router(build_router(app))
 
     async def refill():
         while True:
@@ -48,12 +44,19 @@ async def serve():
     jobs = [
         asyncio.create_task(dp.start_polling(bot, close_bot_session=False)),
         asyncio.create_task(
-            run_worker(app.db.connect, TelegramSender(bot), queue=reminders)
+            run_worker(
+                app.db.connect,
+                TelegramSender(bot),
+                queue=reminders,
+                clock=app.clock,
+            )
         ),
         asyncio.create_task(refill()),
     ]
     try:
-        finished, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+        finished, _ = await asyncio.wait(
+            jobs, return_when=asyncio.FIRST_COMPLETED
+        )
         for job in finished:
             job.result()
     finally:
@@ -63,7 +66,7 @@ async def serve():
         await bot.session.close()
 
 
-def main():
+def main() -> None:
     logging.basicConfig(level=logging.INFO)
     asyncio.run(serve())
 
