@@ -78,6 +78,16 @@ def replace(
             _cancel(conn, "id = ?", (row["id"],))
 
 
+def update_text(conn, owner: int, kind: str, key: str, text: str) -> None:
+    """Keep the original delivery time and any pending retry."""
+    conn.execute(
+        "UPDATE reminders SET text = ? "
+        "WHERE owner = ? AND kind = ? AND key = ? "
+        "AND status IN ('pending', 'sending')",
+        (text, owner, kind, key),
+    )
+
+
 def clear_series(conn, owner: int, entry_id: int, from_day: str) -> None:
     """Cancel pending reminders by original occurrence date, including from_day."""
     prefix = f"{entry_id}:"

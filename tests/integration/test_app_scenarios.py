@@ -1,8 +1,10 @@
-from datetime import datetime, timezone
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from bot.bootstrap import build_app
+from bot.db import reminders
 
 
 @pytest.fixture
@@ -18,7 +20,9 @@ def queue(app):
     with app.db.transaction() as conn:
         return [
             dict(r)
-            for r in conn.execute("select * from reminders where status='pending'")
+            for r in conn.execute(
+                "select * from reminders where status='pending'"
+            )
         ]
 
 
@@ -100,10 +104,13 @@ def test_old_timezone_button_cannot_reschedule_saved_items(app):
 
 def test_event_following_cancellation_removes_descendant_notices(tmp_path):
     app = build_app(
-        tmp_path / "series.db", lambda: datetime(2026, 12, 6, 5, tzinfo=timezone.utc)
+        tmp_path / "series.db",
+        lambda: datetime(2026, 12, 6, 5, tzinfo=timezone.utc),
     )
     app.set_zone(1, "Europe/Moscow")
-    key = app.save_entry(1, "event", "Семинар", "2026-11-23", "15:00", "weekly")
+    key = app.save_entry(
+        1, "event", "Семинар", "2026-11-23", "15:00", "weekly"
+    )
     app.move(1, key, "2026-12-07", "2026-12-08", "15:00", "following")
     assert queue(app)
     app.cancel(1, key, "2026-11-30", "following")
@@ -130,3 +137,92 @@ def test_agenda_orders_events_and_groups_overdue_only_on_today(app):
     assert [e["title"] for e in result["entries"]] == ["Пара", "Встреча"]
     assert [r["id"] for r in result["overdue"]] == [old]
     assert not app.agenda(1, "2026-11-25")["overdue"]
+
+
+def test_complete_only_once_and_only_by_owner(app):
+    task = app.save_task(1, "Доклад", "2026-11-27")
+    assert app.complete(2, task) is False
+    assert app.complete(1, task + 1) is False
+    assert len(queue(app)) == 2
+    assert app.complete(1, task) is True
+    assert app.complete(1, task) is False
+    assert not queue(app)
+
+
+def test_completed_at_uses_application_clock(app):
+    app.complete(1, app.save_task(1, "Доклад"))
+    [done] = app.tasks(1, done=True)
+    assert done["completed_at"] == "2026-11-25T05:30:00+00:00"
+
+
+def test_task_deadline_change_replaces_old_notices(app):
+    task = app.save_task(1, "Отчёт", "2026-11-26", "16:00")
+    app.save_task(1, "Отчёт", "2026-11-27", "16:00", task_id=task)
+    assert len(queue(app)) == 2
+    assert all("2026-11-27" in row["text"] for row in queue(app))
+    app.save_task(1, "Отчёт", task_id=task)
+    assert not queue(app)
+
+
+def test_task_and_agenda_use_the_same_canonical_date(app):
+    task = app.save_task(1, "Отчёт", "20261127", "16:00")
+    [item] = app.agenda(1, "2026-11-27")["tasks"]
+    assert item["id"] == task
+    assert all("2026-11-27" in row["text"] for row in queue(app))
+
+
+def test_task_card_lookup_checks_owner_and_status(app):
+    task = app.save_task(1, "Отчёт", "2026-11-26")
+    assert app.task(1, task) == app.tasks(1)[0]
+    assert app.task(2, task) is None
+    assert app.task(1, task, done=True) is None
+    app.complete(1, task)
+    assert app.task(1, task) is None
+    assert app.task(1, task, done=True) == app.tasks(1, done=True)[0]
+
+
+def test_today_separates_overdue_but_keeps_completed_tasks(app):
+    overdue = app.save_task(1, "Рано", "2026-11-25", "12:00")
+    future = app.save_task(1, "Позже", "2026-11-25", "14:00")
+    done = app.save_task(1, "Готово", "2026-11-25")
+    app.complete(1, done)
+    app.save_task(1, "Завтра", "2026-11-26")
+    summary = app.agenda(1, "2026-11-25", today=True)
+    assert [r["id"] for r in summary["tasks"]] == [future, done]
+    assert [r["id"] for r in summary["overdue"]] == [overdue]
+
+
+@pytest.mark.parametrize(
+    ("title", "day", "time"),
+    [
+        ("  ", None, None),
+        ("Отчёт", None, "12:00"),
+        ("Отчёт", "2026-02-29", None),
+        ("Отчёт", "2026-11-25", "12:00+03:00"),
+    ],
+)
+def test_invalid_task_does_not_change_storage(app, title, day, time):
+    with pytest.raises(ValueError):
+        app.save_task(1, title, day, time)
+    assert app.tasks(1) == []
+    assert not queue(app)
+
+
+def test_restart_keeps_overdue_pending_notices_and_skips_sent(tmp_path):
+    path = tmp_path / "restart.db"
+    now = datetime(2026, 12, 17, 7, tzinfo=timezone.utc)
+    app = build_app(path, lambda: now)
+    app.set_zone(1, "UTC")
+    task = app.save_task(1, "Доклад", "2026-12-18", "12:00")
+    now += timedelta(days=5)
+
+    restarted = build_app(path, lambda: now)
+    with closing(restarted.db.connect()) as conn, conn:
+        first = reminders.claim_due(conn, now)
+        assert first["key"] == str(task)
+        reminders.finish(conn, first["id"], "sent")
+    with closing(restarted.db.connect()) as conn, conn:
+        second = reminders.claim_due(conn, now)
+        assert second["id"] != first["id"]
+        reminders.finish(conn, second["id"], "sent")
+    assert not queue(restarted)

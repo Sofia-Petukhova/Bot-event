@@ -1,11 +1,11 @@
-from datetime import date, datetime, time, timezone
-
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
     ReplyKeyboardMarkup,
 )
+
+from bot.tasks import time_until_deadline
 
 PERIODS = {
     "once": "Однократно",
@@ -44,7 +44,10 @@ FIELD_LABELS = {
 def inline(rows):
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text=text, callback_data=data) for text, data in row]
+            [
+                InlineKeyboardButton(text=text, callback_data=data)
+                for text, data in row
+            ]
             for row in rows
             if row
         ]
@@ -53,18 +56,17 @@ def inline(rows):
 
 def main_keyboard():
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=text) for text in row] for row in MAIN_BUTTONS],
+        keyboard=[
+            [KeyboardButton(text=text) for text in row] for row in MAIN_BUTTONS
+        ],
         resize_keyboard=True,
     )
 
 
 def remaining(task, local_now):
-    deadline_day = date.fromisoformat(task["due_date"])
-    deadline_time = (
-        time.fromisoformat(task["due_time"]) if task["due_time"] else time.max
+    delta = time_until_deadline(
+        task["due_date"], task["due_time"], local_now.tzinfo, local_now
     )
-    deadline = datetime.combine(deadline_day, deadline_time, tzinfo=local_now.tzinfo)
-    delta = deadline.astimezone(timezone.utc) - local_now.astimezone(timezone.utc)
     minutes = max(0, int(delta.total_seconds() // 60))
     if minutes == 0:
         return "меньше минуты"
@@ -89,6 +91,19 @@ def task_caption(task, local_now):
     elif task.get("urgency") == "soon" and task["due_date"]:
         line += f" · 🟡 Осталось {remaining(task, local_now)}"
     return line
+
+
+def task_items(tasks, local_now):
+    return [
+        (
+            task_caption(task, local_now),
+            (
+                button_text(task["title"]),
+                f"task:{task['id']}:{int(task['done'])}",
+            ),
+        )
+        for task in tasks
+    ]
 
 
 def entry_key(entry):
@@ -135,11 +150,17 @@ def review_text(draft):
             deadline += f" {data.get('due_time') or 'до конца дня'}"
         return f"Проверьте дело\n{data['title']}\nСрок: {deadline}"
     if draft["mode"] == "entry":
-        text = "Проверьте запись\n" + entry_card(dict(data, kind=draft["kind"]))
-        if draft.get("record_id") is not None and data.get("period", "once") != "once":
+        text = "Проверьте запись\n" + entry_card(
+            dict(data, kind=draft["kind"])
+        )
+        if (
+            draft.get("record_id") is not None
+            and data.get("period", "once") != "once"
+        ):
             text += (
                 "\n\nИзменения применятся ко всем вхождениям выбранной серии. "
-                "Если серия разделена переносом, изменится только выбранная часть."
+                "Если серия разделена переносом, "
+                "изменится только выбранная часть."
             )
         return text
 
@@ -155,7 +176,8 @@ def review_text(draft):
     if draft["mode"] == "cancel":
         return f"Подтвердите отмену\n{text}"
     return (
-        f"Проверьте перенос\n{text}\nНовая дата: {data['new_day']} {data['new_start']}"
+        f"Проверьте перенос\n{text}\n"
+        f"Новая дата: {data['new_day']} {data['new_start']}"
     )
 
 

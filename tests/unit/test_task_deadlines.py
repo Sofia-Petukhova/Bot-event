@@ -19,17 +19,42 @@ from bot.tasks import urgency
 )
 def test_urgency_at_deadline_boundaries(day, time, now, expected):
     assert (
-        urgency(day, time, "Asia/Krasnoyarsk", datetime.fromisoformat(now)) == expected
+        urgency(day, time, "Asia/Krasnoyarsk", datetime.fromisoformat(now))
+        == expected
     )
 
 
 @pytest.mark.parametrize(
     ("day", "time", "tz", "now", "expected"),
     [
-        ("0001-01-01", "00:00", "Etc/GMT-14", "0001-01-01T00:00:00+00:00", "overdue"),
-        ("9999-12-31", "19:30", "Etc/GMT+5", "9999-12-31T23:30:00+00:00", "soon"),
-        ("9999-12-31", None, "Etc/GMT-14", "9999-12-31T09:59:59+00:00", "soon"),
-        ("9999-12-31", None, "Etc/GMT-14", "9999-12-31T10:00:00+00:00", "overdue"),
+        (
+            "0001-01-01",
+            "00:00",
+            "Etc/GMT-14",
+            "0001-01-01T00:00:00+00:00",
+            "overdue",
+        ),
+        (
+            "9999-12-31",
+            "19:30",
+            "Etc/GMT+5",
+            "9999-12-31T23:30:00+00:00",
+            "soon",
+        ),
+        (
+            "9999-12-31",
+            None,
+            "Etc/GMT-14",
+            "9999-12-31T09:59:59+00:00",
+            "soon",
+        ),
+        (
+            "9999-12-31",
+            None,
+            "Etc/GMT-14",
+            "9999-12-31T10:00:00+00:00",
+            "overdue",
+        ),
         ("9999-12-31", None, "Etc/GMT+5", "9999-12-31T23:59:59+00:00", "soon"),
     ],
 )
@@ -111,3 +136,14 @@ def test_notice_times_use_the_deadline_strategy(day, time, tz, now, expected):
     actual = notice_times(day, time, tz, datetime.fromisoformat(now))
     assert [moment.isoformat() for moment in actual] == expected
     assert all(moment.tzinfo == timezone.utc for moment in actual)
+
+
+def test_remaining_across_spring_clock_change():
+    from zoneinfo import ZoneInfo
+
+    from bot.telegram.views import remaining
+
+    berlin = ZoneInfo("Europe/Berlin")
+    now = datetime(2026, 3, 29, 1, 30, tzinfo=berlin)
+    task = {"due_date": "2026-03-29", "due_time": "03:30"}
+    assert remaining(task, now) == "1 ч"

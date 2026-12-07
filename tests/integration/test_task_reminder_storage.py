@@ -19,11 +19,13 @@ def conn():
     conn.close()
 
 
-def test_completion_preserves_deadline_and_includes_tasks_without_deadlines(conn):
+def test_completion_preserves_deadline_and_includes_tasks_without_deadlines(
+    conn,
+):
     dated = tasks.save(conn, 1, "Отчёт", "2026-11-27", None)
     undated = tasks.save(conn, 1, "Конспект", None, None)
-    tasks.complete(conn, 1, dated)
-    tasks.complete(conn, 1, undated)
+    tasks.complete(conn, 1, dated, MOMENT)
+    tasks.complete(conn, 1, undated, MOMENT)
     assert tasks.list_tasks(conn, 1, False) == []
     completed = {task["id"]: task for task in tasks.list_tasks(conn, 1, True)}
     assert completed[dated]["due_date"] == "2026-11-27"
@@ -40,9 +42,12 @@ def test_tasks_are_private_and_can_be_edited_in_place(conn):
     task_id = tasks.save(conn, 1, "Конспект", None, None)
     with pytest.raises(LookupError):
         tasks.save(conn, 2, "Чужое изменение", "2026-11-26", "12:00", task_id)
-    tasks.complete(conn, 2, task_id)
+    tasks.complete(conn, 2, task_id, MOMENT)
     assert tasks.list_tasks(conn, 2, False) == []
-    assert tasks.save(conn, 1, "Доклад", "2026-11-27", "16:00", task_id) == task_id
+    assert (
+        tasks.save(conn, 1, "Доклад", "2026-11-27", "16:00", task_id)
+        == task_id
+    )
     [task] = tasks.list_tasks(conn, 1, False)
     assert (task["id"], task["title"], task["due_date"], task["due_time"]) == (
         task_id,
@@ -50,6 +55,13 @@ def test_tasks_are_private_and_can_be_edited_in_place(conn):
         "2026-11-27",
         "16:00",
     )
+
+
+def test_task_dates_are_stored_in_calendar_format(conn):
+    tasks.save(conn, 1, "  Отчёт  ", "20261127", "16:00")
+    [task] = tasks.list_tasks(conn, 1, False)
+    assert task["title"] == "Отчёт"
+    assert task["due_date"] == "2026-11-27"
 
 
 def test_scheduling_deduplicates_and_can_cancel_a_task(conn):
@@ -91,7 +103,9 @@ def test_task_and_reminder_changes_roll_back_together(conn):
 def test_ensure_adds_new_times_and_preserves_pending_or_sent_rows(conn):
     later = MOMENT + timedelta(hours=1)
     last = MOMENT + timedelta(hours=2)
-    reminders.replace(conn, 1, "event", "8:2026-11-27", [(MOMENT, "a"), (later, "b")])
+    reminders.replace(
+        conn, 1, "event", "8:2026-11-27", [(MOMENT, "a"), (later, "b")]
+    )
     conn.execute("UPDATE reminders SET status = 'sent' WHERE text = 'a'")
     reminders.ensure(
         conn, 1, "event", "8:2026-11-27", [(MOMENT, "a new"), (last, "c")] * 2
@@ -106,14 +120,16 @@ def test_ensure_adds_new_times_and_preserves_pending_or_sent_rows(conn):
 
 def test_completed_task_cannot_be_rescheduled_from_an_old_dialog(conn):
     task_id = tasks.save(conn, 1, "Отчёт", "2026-11-27", None)
-    tasks.complete(conn, 1, task_id)
+    tasks.complete(conn, 1, task_id, MOMENT)
     with pytest.raises(LookupError):
         tasks.save(conn, 1, "Отчёт", "2026-11-28", None, task_id)
     [task] = tasks.list_tasks(conn, 1, True)
     assert task["due_date"] == "2026-11-27"
 
 
-def test_open_lists_read_existing_extreme_deadlines_in_different_time_zones(tmp_path):
+def test_open_lists_read_existing_extreme_deadlines_in_different_time_zones(
+    tmp_path,
+):
     path = tmp_path / "existing-tasks.sqlite"
     app = build_app(path, lambda: MOMENT)
     for owner, zone in [(1, "Etc/GMT-14"), (2, "Etc/GMT+5")]:

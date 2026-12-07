@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timezone
+from datetime import datetime, timezone
 from sqlite3 import Connection
+
+from bot.tasks import task_values
 
 
 def init(conn: Connection) -> None:
@@ -22,7 +24,8 @@ def init(conn: Connection) -> None:
         """
     )
     conn.execute(
-        "CREATE INDEX IF NOT EXISTS tasks_owner_done ON tasks (owner, done, id)"
+        "CREATE INDEX IF NOT EXISTS tasks_owner_done "
+        "ON tasks (owner, done, id)"
     )
 
 
@@ -34,31 +37,30 @@ def save(
     due_time: str | None,
     task_id: int | None = None,
 ) -> int:
-    title = title.strip()
-    if not title:
-        raise ValueError("Введите название дела.")
-    if due_date is not None:
-        date.fromisoformat(due_date)
-    if due_time is not None and (
-        due_date is None or time.fromisoformat(due_time).tzinfo is not None
-    ):
-        raise ValueError("Для дедлайна укажите дату и местное время без смещения.")
-
+    values = task_values(title, due_date, due_time)
     if task_id is None:
         cursor = conn.execute(
-            "INSERT INTO tasks(owner, title, due_date, due_time) VALUES (?, ?, ?, ?)",
-            (owner, title, due_date, due_time),
+            "INSERT INTO tasks(owner, title, due_date, due_time) "
+            "VALUES (?, ?, ?, ?)",
+            (owner, *values),
         )
         return cursor.lastrowid
 
     cursor = conn.execute(
         "UPDATE tasks SET title = ?, due_date = ?, due_time = ? "
         "WHERE owner = ? AND id = ? AND done = 0",
-        (title, due_date, due_time, owner, task_id),
+        (*values, owner, task_id),
     )
     if cursor.rowcount == 0:
         raise LookupError("Открытое дело не найдено.")
     return task_id
+
+
+def get_task(conn: Connection, owner: int, task_id: int) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM tasks WHERE owner = ? AND id = ?", (owner, task_id)
+    ).fetchone()
+    return dict(row, done=bool(row["done"])) if row else None
 
 
 def list_tasks(conn: Connection, owner: int, done: bool) -> list[dict]:
@@ -70,11 +72,25 @@ def list_tasks(conn: Connection, owner: int, done: bool) -> list[dict]:
     return [dict(row, done=bool(row["done"])) for row in rows]
 
 
-def complete(conn: Connection, owner: int, task_id: int) -> bool:
-    """Set the completion timestamp once and keep the original deadline."""
+def for_day(
+    conn: Connection, owner: int, day: str, include_earlier: bool
+) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM tasks WHERE owner = ? "
+        "AND (due_date = ? OR (? AND done = 0 AND due_date < ?)) "
+        "ORDER BY done, id",
+        (owner, day, include_earlier, day),
+    )
+    return [dict(row, done=bool(row["done"])) for row in rows]
+
+
+def complete(
+    conn: Connection, owner: int, task_id: int, completed_at: datetime
+) -> bool:
+    """Record completion once, preserving the deadline."""
     cursor = conn.execute(
         "UPDATE tasks SET done = 1, completed_at = ? "
         "WHERE owner = ? AND id = ? AND done = 0",
-        (datetime.now(timezone.utc).isoformat(), owner, task_id),
+        (completed_at.astimezone(timezone.utc).isoformat(), owner, task_id),
     )
     return cursor.rowcount == 1
