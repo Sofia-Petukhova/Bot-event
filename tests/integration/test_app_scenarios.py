@@ -155,6 +155,62 @@ def test_completed_at_uses_application_clock(app):
     assert done["completed_at"] == "2026-11-25T05:30:00+00:00"
 
 
+def test_cancel_keeps_reminder_for_earlier_moved_occurrence(app):
+    series = app.save_entry(
+        1, "event", "Клуб", "2026-11-27", "14:00", period="weekly"
+    )
+    app.move(1, series, "2026-12-04", "2026-11-25", "14:00", "one")
+    key = f"{series}:2026-12-04"
+    [moved] = [row for row in queue(app) if row["key"] == key]
+    app.cancel(1, series, "2026-11-27", "following")
+    assert app.entries(1, "2026-11-25")
+    assert not app.entries(1, "2026-11-27")
+    assert queue(app) == [moved]
+
+
+@pytest.mark.parametrize("kind", ["task", "event"])
+def test_edit_keeps_pending_retry_with_updated_text(tmp_path, kind):
+    now = datetime(2026, 12, 17, 10, 50, tzinfo=timezone.utc)
+    app = build_app(tmp_path / "retry.db", lambda: now)
+    app.set_zone(1, "UTC")
+    day = "2026-12-17"
+    if kind == "event":
+        key = app.save_entry(1, kind, "Клуб", day, "12:00")
+    else:
+        key = app.save_task(1, "Клуб", day, "12:00")
+    now = now.replace(hour=11, minute=0)
+    retry = now + timedelta(seconds=30)
+    with closing(app.db.connect()) as conn, conn:
+        notice = reminders.claim_due(conn, now)
+        reminders.retry(conn, notice["id"], retry)
+    now += timedelta(seconds=5)
+    if kind == "event":
+        app.edit_entry(1, key, {"title": "Семинар", "place": "Зал"})
+    else:
+        app.save_task(1, "Семинар", day, "12:00", task_id=key)
+    [row] = queue(app)
+    assert row["id"] == notice["id"]
+    assert row["next_attempt_at"] == retry.timestamp()
+    assert "Семинар" in row["text"]
+    if kind == "event":
+        assert "Зал" in row["text"]
+
+
+def test_edited_series_updates_text_for_moved_slot(app):
+    key = app.save_entry(
+        1, "event", "Клуб", "2026-11-26", "15:00", period="weekly"
+    )
+    app.move(1, key, "2026-12-03", "2026-11-27", "16:00", "one")
+    before = {r["id"]: r["scheduled_at"] for r in queue(app)}
+    app.edit_entry(1, key, {"title": "Кружок"})
+    rows = queue(app)
+    assert {r["id"]: r["scheduled_at"] for r in rows} == before
+    for row in rows:
+        assert "Кружок" in row["text"]
+        if row["key"].endswith("2026-12-03"):
+            assert "2026-11-27 в 16:00" in row["text"]
+
+
 def test_task_deadline_change_replaces_old_notices(app):
     task = app.save_task(1, "Отчёт", "2026-11-26", "16:00")
     app.save_task(1, "Отчёт", "2026-11-27", "16:00", task_id=task)
@@ -190,6 +246,40 @@ def test_today_separates_overdue_but_keeps_completed_tasks(app):
     summary = app.agenda(1, "2026-11-25", today=True)
     assert [r["id"] for r in summary["tasks"]] == [future, done]
     assert [r["id"] for r in summary["overdue"]] == [overdue]
+
+
+def test_edit_adds_newly_upcoming_notices_before_hourly_refill(tmp_path):
+    now = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    app = build_app(tmp_path / "edit.db", lambda: now)
+    app.set_zone(1, "UTC")
+    key = app.save_entry(1, "event", "Клуб", "2026-12-21", "13:00")
+    assert not queue(app)
+    now += timedelta(days=1)
+    app.edit_entry(1, key, {"title": "Семинар"})
+    assert len(queue(app)) == 2
+    assert all("Семинар" in row["text"] for row in queue(app))
+
+
+def test_cancel_series_preserves_retry_for_retired_segment(tmp_path):
+    now = datetime(2026, 12, 17, 10, 50, tzinfo=timezone.utc)
+    app = build_app(tmp_path / "series.db", lambda: now)
+    app.set_zone(1, "UTC")
+    key = app.save_entry(
+        1, "event", "Клуб", "2026-12-19", "14:00", period="weekly"
+    )
+    app.move(1, key, "2026-12-26", "2026-12-27", "14:00", "following")
+    segment = app.entries(1, "2026-12-27")[0]["id"]
+    app.move(1, segment, "2026-12-27", "2026-12-17", "12:00", "one")
+    now = now.replace(hour=11, minute=0)
+    retry = now + timedelta(seconds=30)
+    with closing(app.db.connect()) as conn, conn:
+        notice = reminders.claim_due(conn, now)
+        reminders.retry(conn, notice["id"], retry)
+    app.cancel(1, key, "2026-12-19", "following")
+    [kept] = queue(app)
+    assert kept["id"] == notice["id"]
+    assert kept["next_attempt_at"] == retry.timestamp()
+    assert app.entries(1, "2026-12-17")[0]["id"] == segment
 
 
 @pytest.mark.parametrize(

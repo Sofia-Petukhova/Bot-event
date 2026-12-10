@@ -31,7 +31,8 @@ def ensure(
     """Insert missing times without changing any existing delivery."""
     conn.executemany(
         """
-        INSERT INTO reminders (owner, kind, key, scheduled_at, next_attempt_at, text)
+        INSERT INTO reminders
+            (owner, kind, key, scheduled_at, next_attempt_at, text)
         VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(owner, kind, key, scheduled_at) DO NOTHING
         """,
@@ -45,7 +46,7 @@ def ensure(
 def replace(
     conn, owner: int, kind: str, key: str, notices: list[tuple[datetime, str]]
 ) -> None:
-    """Replace outstanding times, keeping delivery and retry state for shared times."""
+    """Retain delivery state for times shared by both schedules."""
     scheduled = {moment.timestamp(): text for moment, text in notices}
     if not scheduled:
         _cancel(
@@ -57,9 +58,11 @@ def replace(
 
     conn.executemany(
         """
-        INSERT INTO reminders (owner, kind, key, scheduled_at, next_attempt_at, text)
+        INSERT INTO reminders
+            (owner, kind, key, scheduled_at, next_attempt_at, text)
         VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(owner, kind, key, scheduled_at) DO UPDATE SET text = excluded.text
+        ON CONFLICT(owner, kind, key, scheduled_at)
+        DO UPDATE SET text = excluded.text
         WHERE reminders.status = 'pending'
         """,
         (
@@ -88,27 +91,41 @@ def update_text(conn, owner: int, kind: str, key: str, text: str) -> None:
     )
 
 
-def clear_series(conn, owner: int, entry_id: int, from_day: str) -> None:
-    """Cancel pending reminders by original occurrence date, including from_day."""
+def active_days(conn, owner: int, entry_id: int) -> set[str]:
+    """Original dates with outstanding deliveries for one segment."""
     prefix = f"{entry_id}:"
-    _cancel(
-        conn,
-        "owner = ? AND key LIKE ? AND substr(key, ?) >= ?",
-        (owner, prefix + "%", len(prefix) + 1, from_day),
+    rows = conn.execute(
+        "SELECT DISTINCT key FROM reminders "
+        "WHERE owner = ? AND kind = 'event' AND key LIKE ? "
+        "AND status IN ('pending', 'sending')",
+        (owner, prefix + "%"),
     )
+    return {row["key"].removeprefix(prefix) for row in rows}
+
+
+def clear_series(
+    conn, owner: int, entry_id: int, from_day: str, *, keep=()
+) -> None:
+    """Cancel a tail except for overrides retained by the calendar."""
+    for day in active_days(conn, owner, entry_id):
+        if day >= from_day and day not in keep:
+            replace(conn, owner, "event", f"{entry_id}:{day}", [])
 
 
 def _cancel(conn, where: str, params: tuple) -> None:
-    conn.execute(f"DELETE FROM reminders WHERE status = 'pending' AND {where}", params)
-    # An in-flight delivery may still succeed, but it must never be retried.
     conn.execute(
-        f"UPDATE reminders SET status = 'cancelled' WHERE status = 'sending' AND {where}",
+        f"DELETE FROM reminders WHERE status = 'pending' AND {where}", params
+    )
+    # An in-flight delivery may succeed. Prevent further retries.
+    conn.execute(
+        "UPDATE reminders SET status = 'cancelled' "
+        f"WHERE status = 'sending' AND {where}",
         params,
     )
 
 
 def recover_interrupted(conn) -> int:
-    """Record unresolved deliveries from the previous worker without retrying them."""
+    """Mark interrupted deliveries as unknown to avoid duplicates."""
     cursor = conn.execute(
         "UPDATE reminders SET status = 'unknown' WHERE status = 'sending'"
     )
@@ -126,7 +143,8 @@ def claim_due(conn, now: datetime):
     ).fetchone()
     if notice is not None:
         conn.execute(
-            "UPDATE reminders SET status = 'sending' WHERE id = ?", (notice["id"],)
+            "UPDATE reminders SET status = 'sending' WHERE id = ?",
+            (notice["id"],),
         )
     return notice
 

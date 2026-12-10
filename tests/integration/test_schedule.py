@@ -19,7 +19,9 @@ class ScheduleTests(unittest.TestCase):
             "day": "2026-01-03",
             "start": "10:00",
         }
-        return schedule.save_entry(self.conn, self.owner, **{**defaults, **fields})
+        return schedule.save_entry(
+            self.conn, self.owner, **{**defaults, **fields}
+        )
 
     def on(self, day):
         return schedule.entries(self.conn, self.owner, day)
@@ -107,11 +109,15 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(moved["original_day"], "2026-01-17")
         self.assertEqual(moved["start"], "12:00")
         self.assertEqual(moved["end"], "13:30")
-        schedule.cancel(self.conn, self.owner, lesson, moved["original_day"], "one")
+        schedule.cancel(
+            self.conn, self.owner, lesson, moved["original_day"], "one"
+        )
         self.assertEqual(self.on("2026-02-01"), [])
 
     def test_move_following_keeps_history_and_transfers_exceptions(self):
-        event = self.event(period="weekly", until="2026-02-15", place="Аудитория")
+        event = self.event(
+            period="weekly", until="2026-02-15", place="Аудитория"
+        )
         schedule.move(
             self.conn,
             self.owner,
@@ -191,7 +197,9 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual((first["start"], first["end"]), ("23:00", "00:30"))
         self.assertEqual((second["start"], second["end"]), ("23:00", "00:30"))
 
-    def test_cancel_following_keeps_earlier_moves_and_removes_later_moves(self):
+    def test_cancel_following_keeps_earlier_moves_and_removes_later_moves(
+        self,
+    ):
         event = self.event(period="daily")
         schedule.move(
             self.conn,
@@ -211,15 +219,21 @@ class ScheduleTests(unittest.TestCase):
             "12:00",
             "one",
         )
-        schedule.cancel(self.conn, self.owner, event, "2026-01-05", "following")
+        schedule.cancel(
+            self.conn, self.owner, event, "2026-01-05", "following"
+        )
         self.assertTrue(self.on("2026-01-03"))
         self.assertEqual(self.on("2026-01-04"), [])
         self.assertEqual(self.on("2026-01-05"), [])
         self.assertEqual(self.on("2026-01-25"), [])
-        self.assertEqual(self.on("2026-02-01")[0]["original_day"], "2026-01-04")
+        self.assertEqual(
+            self.on("2026-02-01")[0]["original_day"], "2026-01-04"
+        )
         self.assertEqual(self.on("2026-02-02"), [])
 
-    def test_following_on_once_preserves_identity_when_moved_then_cancels(self):
+    def test_following_on_once_preserves_identity_when_moved_then_cancels(
+        self,
+    ):
         event = self.event()
         schedule.move(
             self.conn,
@@ -232,7 +246,9 @@ class ScheduleTests(unittest.TestCase):
         )
         self.assertEqual(self.on("2026-01-03"), [])
         self.assertEqual(self.on("2026-01-02")[0]["id"], event)
-        schedule.cancel(self.conn, self.owner, event, "2026-01-03", "following")
+        schedule.cancel(
+            self.conn, self.owner, event, "2026-01-03", "following"
+        )
         self.assertEqual(self.on("2026-01-02"), [])
 
     def test_only_scheduled_original_dates_can_be_changed(self):
@@ -271,9 +287,13 @@ class ScheduleTests(unittest.TestCase):
         self.assertIsNone(card["note"])
         self.assertEqual(card["start"], "14:00")
         with self.assertRaises(ValueError):
-            schedule.edit_entry(self.conn, self.owner, event, {"start": "19:00"})
+            schedule.edit_entry(
+                self.conn, self.owner, event, {"start": "19:00"}
+            )
 
-    def test_edit_class_end_updates_the_duration_used_by_moved_occurrences(self):
+    def test_edit_class_end_updates_the_duration_used_by_moved_occurrences(
+        self,
+    ):
         lesson = self.event(kind="class", end="11:00", period="weekly")
         schedule.move(
             self.conn,
@@ -292,10 +312,14 @@ class ScheduleTests(unittest.TestCase):
         lesson = self.event(kind="class", end="11:00")
         for end in ("27:00", "11:30+03:00", "10:00"):
             with self.subTest(end=end), self.assertRaises(ValueError):
-                schedule.edit_entry(self.conn, self.owner, lesson, {"end": end})
+                schedule.edit_entry(
+                    self.conn, self.owner, lesson, {"end": end}
+                )
         for end in (None, 11):
             with self.subTest(end=end), self.assertRaises(TypeError):
-                schedule.edit_entry(self.conn, self.owner, lesson, {"end": end})
+                schedule.edit_entry(
+                    self.conn, self.owner, lesson, {"end": end}
+                )
         self.assertEqual(self.on("2026-01-03")[0]["end"], "11:00")
         event = self.event()
         with self.assertRaises(ValueError):
@@ -322,7 +346,9 @@ class ScheduleTests(unittest.TestCase):
         [moved] = self.on("2026-01-11")
         self.assertEqual((moved["start"], moved["end"]), ("14:00", "15:30"))
         [regular] = self.on("2026-01-17")
-        self.assertEqual((regular["start"], regular["end"]), ("10:00", "11:30"))
+        self.assertEqual(
+            (regular["start"], regular["end"]), ("10:00", "11:30")
+        )
 
     def test_caller_can_roll_back_series_split(self):
         event = self.event(period="weekly")
@@ -360,7 +386,11 @@ class ScheduleTests(unittest.TestCase):
         )
         self.assertEqual(
             [(row["day"], row["start"]) for row in rows],
-            [("2026-02-01", "10:00"), ("2026-02-02", "10:00"), ("2026-02-02", "11:00")],
+            [
+                ("2026-02-01", "10:00"),
+                ("2026-02-02", "10:00"),
+                ("2026-02-02", "11:00"),
+            ],
         )
         self.assertEqual(rows[-1]["original_day"], "2026-01-03")
 
@@ -379,10 +409,12 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.on("2026-01-10")[0]["id"], event)
         self.assertEqual(self.on("2026-01-18"), [])
 
-    def test_following_keeps_an_already_occurred_override_with_a_later_original_date(
+    def test_following_keeps_later_slot_moved_into_history(
         self,
     ):
-        event = self.event(day="2026-11-19", period="weekly", until="2026-12-03")
+        event = self.event(
+            day="2026-11-19", period="weekly", until="2026-12-03"
+        )
         schedule.move(
             self.conn,
             self.owner,
@@ -457,7 +489,9 @@ class ScheduleTests(unittest.TestCase):
             "following",
         )
         old_continuation = self.on("2026-12-08")[0]["id"]
-        schedule.cancel(self.conn, self.owner, old_continuation, "2026-12-15", "one")
+        schedule.cancel(
+            self.conn, self.owner, old_continuation, "2026-12-15", "one"
+        )
         affected = schedule.move(
             self.conn,
             self.owner,
@@ -486,7 +520,9 @@ class ScheduleTests(unittest.TestCase):
             "following",
         )
         continuation = self.on("2026-12-08")[0]["id"]
-        schedule.cancel(self.conn, self.owner, continuation, "2026-12-15", "following")
+        schedule.cancel(
+            self.conn, self.owner, continuation, "2026-12-15", "following"
+        )
         schedule.move(
             self.conn,
             self.owner,
@@ -499,7 +535,9 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.on("2026-12-09")[0]["start"], "13:00")
         self.assertEqual(self.on("2026-12-16"), [])
 
-    def test_already_occurred_override_suppresses_replacement_in_the_new_cadence(self):
+    def test_past_override_suppresses_replacement_in_new_cadence(
+        self,
+    ):
         event = self.event(day="2026-11-19", period="weekly")
         schedule.move(
             self.conn,

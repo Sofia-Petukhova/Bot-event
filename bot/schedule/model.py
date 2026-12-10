@@ -4,7 +4,14 @@ from datetime import date, datetime, time
 
 from .recurrence import PERIOD_DAYS
 
-DESCRIPTION_FIELDS = ("title", "room", "teacher", "lesson_type", "place", "note")
+DESCRIPTION_FIELDS = (
+    "title",
+    "room",
+    "teacher",
+    "lesson_type",
+    "place",
+    "note",
+)
 _CLOCK_DATE = date(2000, 1, 1)
 
 
@@ -26,6 +33,10 @@ def validate_title(title: str) -> None:
         raise ValueError("Укажите название.")
 
 
+def period_allowed(kind: str, period: str) -> bool:
+    return period in PERIOD_DAYS and (kind == "event" or period != "daily")
+
+
 def validate_entry(
     kind: str,
     title: str,
@@ -38,7 +49,7 @@ def validate_entry(
     validate_title(title)
     if kind not in ("class", "event"):
         raise ValueError("Неизвестный вид записи.")
-    if period not in PERIOD_DAYS or (kind == "class" and period == "daily"):
+    if not period_allowed(kind, period):
         raise ValueError("Этот период повторения недоступен для записи.")
     if until is not None and until < first:
         raise ValueError("Последний день серии предшествует первому.")
@@ -51,9 +62,9 @@ def validate_entry(
 def shifted_end(start: str, end: str | None, new_start: str) -> str | None:
     if end is None:
         return None
-    # Taking the clock time after the shift also handles lessons crossing midnight.
-    duration = datetime.combine(_CLOCK_DATE, local_time(end)) - datetime.combine(
-        _CLOCK_DATE, local_time(start)
-    )
+    # Time of day wraps automatically for overnight lessons.
+    duration = datetime.combine(
+        _CLOCK_DATE, local_time(end)
+    ) - datetime.combine(_CLOCK_DATE, local_time(start))
     moved_end = datetime.combine(_CLOCK_DATE, local_time(new_start)) + duration
     return format_time(moved_end.time())
