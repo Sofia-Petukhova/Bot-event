@@ -22,14 +22,16 @@ class Workflow:
         }
         await forms.ask_field(message, state, draft)
 
-    async def selected_day(self, message, state, draft, owner, local_now, value):
+    async def selected_day(
+        self, message, state, draft, owner, local_now, value
+    ):
         if draft["phase"] == "field":
             await forms.accept_value(message, state, draft, value)
             return
         try:
             day = parse_day(value)
-        except ValueError:
-            await message.answer("Введите существующую дату в формате ГГГГ-ММ-ДД.")
+        except ValueError as error:
+            await message.answer(str(error))
             return
         await state.clear()
         await self.navigation.agenda(
@@ -53,12 +55,13 @@ class Workflow:
                 self.app.save_entry(owner, kind=draft["kind"], **values)
             elif mode == "entry":
                 changed = draft.get("changed", {})
-                if "end" in changed:
+                if changed:
                     self.app.edit_entry(
-                        owner, key, changed, original_day=draft["entry"]["original_day"]
+                        owner,
+                        key,
+                        changed,
+                        original_day=draft["entry"]["original_day"],
                     )
-                elif changed:
-                    self.app.edit_entry(owner, key, changed)
             else:
                 entry = draft["entry"]
                 current = next(
@@ -84,7 +87,10 @@ class Workflow:
                     )
                 else:
                     self.app.cancel(
-                        owner, entry["id"], entry["original_day"], draft["scope"]
+                        owner,
+                        entry["id"],
+                        entry["original_day"],
+                        draft["scope"],
                     )
         except LookupError:
             await state.clear()
@@ -94,7 +100,7 @@ class Workflow:
             await forms.show_review(message, state, draft)
             return None
 
-        # Consume the token before sending the result, which can fail independently.
+        # Discard the token even if sending the confirmation fails.
         await state.clear()
         results = {
             "task": "Дело сохранено.",
@@ -123,39 +129,68 @@ class Workflow:
             await state.clear()
             await message.answer("Ввод отменён.", reply_markup=main_keyboard())
         elif (
-            phase == "scope" and action == "scope" and args in (["one"], ["following"])
+            phase == "scope"
+            and action == "scope"
+            and args in (["one"], ["following"])
         ):
             await self.records.choose_scope(message, state, draft, args[0])
         elif phase == "review" and action == "confirm":
             return await self.confirm(message, state, draft, owner)
-        elif phase == "review" and action == "correct" and draft["mode"] != "cancel":
+        elif (
+            phase == "review"
+            and action == "correct"
+            and draft["mode"] != "cancel"
+        ):
             await forms.choose_field(message, state, draft)
-        elif phase == "correct" and action == "review":
-            await forms.show_review(message, state, draft)
-        elif phase == "correct" and action == "field" and len(args) == 1:
-            field = args[0]
-            if field in draft["fields"] and forms.applicable(field, draft["values"]):
-                draft.update(field=field, correcting=True)
-                await forms.ask_field(message, state, draft)
-        elif phase == "field" or phase == "browse":
-            await self.field_callback(message, state, owner, zone, draft, action, args)
+        elif phase == "correct":
+            await self.correct_field(message, state, draft, action, args)
+        elif phase in {"field", "browse"}:
+            await self.field_callback(
+                message, state, owner, zone, draft, action, args
+            )
         return None
 
-    async def field_callback(self, message, state, owner, zone, draft, action, args):
+    async def correct_field(self, message, state, draft, action, args):
+        if action == "review":
+            await forms.show_review(message, state, draft)
+        elif action == "field" and len(args) == 1:
+            field = args[0]
+            if field in draft["fields"] and forms.applicable(
+                field, draft["values"]
+            ):
+                draft.update(field=field, correcting=True)
+                await forms.ask_field(message, state, draft)
+
+    async def field_callback(
+        self, message, state, owner, zone, draft, action, args
+    ):
         field = draft.get("field")
+        if action == "skip" and forms.can_skip(field, draft.get("kind")):
+            await forms.accept_value(message, state, draft, None)
+            return
+        if action == "value" and len(args) == 1:
+            await self.select_value(message, state, draft, args[0])
+            return
         phase = draft["phase"]
-        pickable = phase == "browse" or field in forms.DATE_FIELDS
+        if phase != "browse" and field not in forms.DATE_FIELDS:
+            return
         local_now = self.navigation.local_now(zone)
-        if pickable and action == "month" and len(args) == 1:
-            await self.navigation.show_picker(message, draft, parse_day(args[0]))
-        elif pickable and action == "day" and len(args) == 1:
-            await self.selected_day(message, state, draft, owner, local_now, args[0])
-        elif pickable and action == "close":
+        if action == "month" and len(args) == 1:
+            await self.navigation.show_picker(
+                message, draft, parse_day(args[0])
+            )
+        elif action == "day" and len(args) == 1:
+            await self.selected_day(
+                message, state, draft, owner, local_now, args[0]
+            )
+        elif action == "close":
             if phase == "field":
                 await forms.ask_field(message, state, draft)
             else:
                 await state.clear()
-                await message.answer("Календарь закрыт.", reply_markup=main_keyboard())
+                await message.answer(
+                    "Календарь закрыт.", reply_markup=main_keyboard()
+                )
         elif field in forms.DATE_FIELDS and action == "picker":
             values = draft["values"]
             value = values.get(field) or draft.get("entry", {}).get("day")
@@ -163,20 +198,17 @@ class Workflow:
                 value = values["day"]
             day = parse_day(value) if value else local_now.date()
             await self.navigation.show_picker(message, draft, day)
-        elif action == "skip" and (
-            field in forms.OPTIONAL or (field == "period" and draft["kind"] == "event")
-        ):
-            await forms.accept_value(message, state, draft, None)
-        elif action == "value" and len(args) == 1 and field == "period":
-            await forms.accept_value(message, state, draft, args[0])
+
+    async def select_value(self, message, state, draft, value):
+        field = draft.get("field")
+        if field == "period":
+            await forms.accept_value(message, state, draft, value)
         elif (
-            action == "value"
-            and len(args) == 1
-            and field == "lesson_type"
+            field == "lesson_type"
             and not draft.get("custom")
-            and args[0] in {"0", "1", "2", "3", "4"}
+            and value in forms.LESSON_TYPES
         ):
-            lesson_type = forms.LESSON_TYPES[int(args[0])]
+            lesson_type = forms.LESSON_TYPES[value]
             if lesson_type == "Другое":
                 draft["custom"] = True
                 await forms.ask_field(message, state, draft)

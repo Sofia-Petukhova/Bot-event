@@ -18,6 +18,10 @@ class RecordingBot(Bot):
 
 
 class Application:
+    @staticmethod
+    def clock():
+        return datetime(2026, 11, 20, 20, 30, tzinfo=timezone.utc)
+
     def __init__(self):
         self.zones = {12: "Europe/Moscow"}
         self.saved_tasks = []
@@ -50,7 +54,9 @@ class Application:
     def set_zone(self, owner, tz):
         self.zones[owner] = tz
 
-    def save_task(self, owner, title, due_date=None, due_time=None, task_id=None):
+    def save_task(
+        self, owner, title, due_date=None, due_time=None, task_id=None
+    ):
         self.saved_tasks.append((owner, title, due_date, due_time, task_id))
         return 42
 
@@ -68,18 +74,27 @@ class Application:
             },
         ]
 
+    def task(self, owner, task_id, done=False):
+        return next(
+            (row for row in self.tasks(owner, done) if row["id"] == task_id),
+            None,
+        )
+
     def complete(self, owner, task_id):
         self.completed.append((owner, task_id))
+        return True
 
     def save_entry(self, owner, **fields):
         self.saved_entries.append((owner, fields))
         return 7
 
-    def edit_entry(self, owner, entry_id, fields):
+    def edit_entry(self, owner, entry_id, fields, *, original_day=None):
         self.edited.append((owner, entry_id, fields))
 
     def move(self, owner, entry_id, original_day, new_day, new_start, scope):
-        self.moved.append((owner, entry_id, original_day, new_day, new_start, scope))
+        self.moved.append(
+            (owner, entry_id, original_day, new_day, new_start, scope)
+        )
 
     def cancel(self, owner, entry_id, original_day, scope):
         self.cancelled.append((owner, entry_id, original_day, scope))
@@ -103,7 +118,11 @@ class Application:
                     "urgency": "none",
                 }
             )
-        return {"entries": self.entries(owner, day), "tasks": tasks, "overdue": []}
+        return {
+            "entries": self.entries(owner, day),
+            "tasks": tasks,
+            "overdue": [],
+        }
 
 
 class Chat:
@@ -120,7 +139,9 @@ class Chat:
     @property
     def messages(self):
         return [
-            request for request in self.bot.requests if isinstance(request, SendMessage)
+            request
+            for request in self.bot.requests
+            if isinstance(request, SendMessage)
         ]
 
     def button(self, label):
@@ -138,13 +159,20 @@ class Chat:
     async def press(self, label):
         await self.update(callback=self.button(label))
 
-    async def update(self, text=None, callback=None, *, message_date=1795276800):
+    async def update(
+        self,
+        text=None,
+        callback=None,
+        *,
+        message_date=1795276800,
+        chat_type="private",
+    ):
         self.update_id += 1
         user = {"id": self.owner, "is_bot": False, "first_name": "Студент"}
         message = {
             "message_id": self.update_id,
             "date": message_date,
-            "chat": {"id": self.owner, "type": "private"},
+            "chat": {"id": self.owner, "type": chat_type},
         }
         update = {"update_id": self.update_id}
         if callback is None:
@@ -157,25 +185,12 @@ class Chat:
                 "message": message,
                 "data": callback,
             }
-        await self.dispatcher.feed_update(self.bot, Update.model_validate(update))
+        await self.dispatcher.feed_update(
+            self.bot, Update.model_validate(update)
+        )
 
 
-def test_onboarding_persists_iana_zone_and_today_uses_it(monkeypatch):
-    from bot.telegram import navigation
-
-    monkeypatch.setattr(
-        navigation,
-        "utc_now",
-        lambda: datetime(
-            2026,
-            11,
-            20,
-            20,
-            30,
-            tzinfo=timezone.utc,
-        ),
-    )
-
+def test_onboarding_persists_iana_zone_and_today_uses_it():
     async def scenario():
         app = Application()
         chat = Chat(app, owner=66)
@@ -289,7 +304,9 @@ def test_calendar_opens_completed_tasks_and_recurring_occurrence_actions():
         await chat.send("2026-12-02")
         await chat.send("12:30")
         await chat.press("Подтвердить")
-        assert app.moved == [(12, 7, "2026-11-27", "2026-12-02", "12:30", "one")]
+        assert app.moved == [
+            (12, 7, "2026-11-27", "2026-12-02", "12:30", "one")
+        ]
         await chat.send("Выбрать дату")
         await chat.send("2026-11-28")
         await chat.press("Алгебра · Семинар")
@@ -350,7 +367,9 @@ def test_class_end_is_updated_through_the_card(tmp_path):
             clock=lambda: datetime(2026, 11, 21, 8, tzinfo=timezone.utc),
         )
         app.set_zone(12, "Europe/Moscow")
-        app.save_entry(12, "class", "Алгебра", "2026-11-21", "10:00", end="11:00")
+        app.save_entry(
+            12, "class", "Алгебра", "2026-11-21", "10:00", end="11:00"
+        )
         chat = Chat(app)
         await chat.send("Расписание")
         await chat.press("Алгебра")
@@ -390,6 +409,38 @@ def test_done_reminder_works_if_old_message_became_inaccessible():
     asyncio.run(scenario())
 
 
+def test_done_callback_rejects_missing_or_completed_task(tmp_path):
+    from bot.bootstrap import build_app
+
+    async def scenario():
+        app = build_app(tmp_path / "done.db")
+        app.set_zone(12, "UTC")
+        task = app.save_task(12, "Сдать работу")
+        chat = Chat(app)
+        await chat.update(callback=f"done:{task}")
+        assert chat.bot.requests[-1].text == "✅ Выполнено"
+        for key in (task, task + 1):
+            await chat.update(callback=f"done:{key}")
+            assert "недоступно" in chat.bot.requests[-1].text
+
+    asyncio.run(scenario())
+
+
+def test_date_only_caption_counts_up_to_next_midnight(tmp_path):
+    from bot.bootstrap import build_app
+
+    async def scenario():
+        now = datetime(2026, 12, 17, 20, tzinfo=timezone.utc)
+        app = build_app(tmp_path / "due.db", lambda: now)
+        app.set_zone(12, "Europe/Moscow")
+        app.save_task(12, "Сдать работу", "2026-12-17")
+        chat = Chat(app)
+        await chat.send("Дела")
+        assert "Осталось 1 ч" in chat.messages[-1].text
+
+    asyncio.run(scenario())
+
+
 def test_edit_end_uses_start_of_moved_occurrence(tmp_path):
     from bot.main import build_app
 
@@ -400,7 +451,13 @@ def test_edit_end_uses_start_of_moved_occurrence(tmp_path):
         )
         app.set_zone(12, "Europe/Moscow")
         entry_id = app.save_entry(
-            12, "class", "Алгебра", "2026-11-21", "10:00", "weekly", end="11:00"
+            12,
+            "class",
+            "Алгебра",
+            "2026-11-21",
+            "10:00",
+            "weekly",
+            end="11:00",
         )
         app.move(12, entry_id, "2026-11-21", "2026-11-21", "14:00", "one")
         chat = Chat(app)
@@ -492,3 +549,56 @@ def test_calendar_has_no_navigation_past_date_min_or_max():
         assert buttons[str(edge.day)] == f"f:token:day:{edge.isoformat()}"
         assert f"f:token:month:{valid_month}" in buttons.values()
         assert invalid_label not in buttons
+
+
+def test_event_can_skip_repeat_and_optional_fields():
+    async def scenario():
+        app = Application()
+        chat = Chat(app)
+        await chat.send("Мероприятия")
+        await chat.press("Добавить мероприятие")
+        for value in ("Клуб", "2026-12-01", "15:30"):
+            await chat.send(value)
+        for _ in range(3):
+            await chat.press("Пропустить")
+        await chat.press("Подтвердить")
+        [(_, entry)] = app.saved_entries
+        assert entry["period"] == "once"
+        assert entry["until"] is None
+        assert entry["place"] is None
+
+    asyncio.run(scenario())
+
+
+def test_group_messages_and_callbacks_are_ignored():
+    async def scenario():
+        app = Application()
+        chat = Chat(app)
+        await chat.update(text="/start", chat_type="group")
+        await chat.update(callback="done:5", chat_type="group")
+        assert not chat.bot.requests
+        assert not app.completed
+
+    asyncio.run(scenario())
+
+
+def test_invalid_date_and_time_keep_the_task_draft():
+    async def scenario():
+        chat = Chat(Application())
+        await chat.send("Дела")
+        await chat.press("Добавить дело")
+        await chat.send("План")
+        await chat.send("2026-02-29")
+        assert "ГГГГ-ММ-ДД" in chat.messages[-1].text
+        await chat.send("2026-02-28")
+        await chat.send("24:00")
+        assert "ЧЧ:ММ" in chat.messages[-1].text
+        await chat.send("23:59")
+        assert "2026-02-28 23:59" in chat.messages[-1].text
+        await chat.press("Исправить")
+        await chat.press("Дата дедлайна")
+        await chat.press("Пропустить")
+        await chat.press("Подтвердить")
+        assert chat.app.saved_tasks == [(12, "План", None, None, None)]
+
+    asyncio.run(scenario())

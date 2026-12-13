@@ -1,6 +1,8 @@
 import re
 from secrets import token_hex
 
+from bot.schedule import period_allowed
+
 from .calendar import parse_day
 from .views import FIELD_LABELS, PERIODS, inline, review_text
 
@@ -36,13 +38,24 @@ OPTIONAL = (
     "place",
     "note",
 )
-LESSON_TYPES = ("Лекция", "Практика", "Лабораторная", "Семинар", "Другое")
+LESSON_TYPES = {
+    "0": "Лекция",
+    "1": "Практика",
+    "2": "Лабораторная",
+    "3": "Семинар",
+    "4": "Другое",
+}
 PROMPTS = {
     "title": "Введите название.",
-    "day": "Выберите дату первого вхождения или введите её в формате ГГГГ-ММ-ДД.",
+    "day": (
+        "Выберите дату первого вхождения или введите её в формате ГГГГ-ММ-ДД."
+    ),
     "due_date": "Выберите дату дедлайна или введите её в формате ГГГГ-ММ-ДД.",
     "new_day": "Выберите новую дату или введите её в формате ГГГГ-ММ-ДД.",
-    "until": "Выберите последний день повторов включительно или введите его в формате ГГГГ-ММ-ДД.",
+    "until": (
+        "Выберите последний день повторов включительно "
+        "или введите его в формате ГГГГ-ММ-ДД."
+    ),
     "start": "Введите время начала в формате ЧЧ:ММ.",
     "end": "Введите время окончания в формате ЧЧ:ММ.",
     "due_time": "Введите время дедлайна в формате ЧЧ:ММ.",
@@ -66,6 +79,10 @@ async def store_phase(state, draft, phase):
     await state.set_data({"flow": draft})
 
 
+def can_skip(field, kind):
+    return field in OPTIONAL or (field == "period" and kind == "event")
+
+
 def applicable(field, values):
     return (field != "due_time" or bool(values.get("due_date"))) and (
         field != "until" or values.get("period") != "once"
@@ -87,14 +104,14 @@ async def ask_field(message, state, draft):
         rows.extend(
             [flow_button(draft, label, f"value:{value}")]
             for value, label in PERIODS.items()
-            if value != "daily" or draft["kind"] == "event"
+            if period_allowed(draft["kind"], value)
         )
     elif field == "lesson_type" and not draft.get("custom"):
         rows.extend(
             [flow_button(draft, label, f"value:{index}")]
-            for index, label in enumerate(LESSON_TYPES)
+            for index, label in LESSON_TYPES.items()
         )
-    if field in OPTIONAL or (field == "period" and draft["kind"] == "event"):
+    if can_skip(field, draft.get("kind")):
         rows.append([flow_button(draft, "Пропустить", "skip")])
     rows.append([flow_button(draft, "Отменить ввод", "abort")])
     prompt = PROMPTS[field]
@@ -130,38 +147,37 @@ async def choose_field(message, state, draft):
     await message.answer("Какое поле изменить?", reply_markup=inline(rows))
 
 
+def validate_date_field(field, value, values):
+    parse_day(value)
+    if field == "until" and value < values["day"]:
+        raise ValueError(
+            "Последний день повторов должен быть не раньше первой даты."
+        )
+
+
+def validate_time_field(field, value, values):
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+        raise ValueError("Введите время в формате ЧЧ:ММ, например 09:30.")
+    other_field = {"start": "end", "end": "start"}.get(field)
+    if other_field and value == values.get(other_field):
+        raise ValueError("Время начала и окончания должно различаться.")
+
+
 def clean_value(field, value, draft):
     if value is None:
-        if field == "period":
-            return "once"
-        if field in OPTIONAL:
-            return None
-        raise ValueError("Это поле обязательно.")
+        if not can_skip(field, draft.get("kind")):
+            raise ValueError("Это поле обязательно.")
+        return "once" if field == "period" else None
     value = value.strip()
     if not value:
         raise ValueError("Введите непустое значение.")
     values = draft["values"]
     if field in DATE_FIELDS:
-        try:
-            parse_day(value)
-        except ValueError:
-            raise ValueError(
-                "Введите существующую дату в формате ГГГГ-ММ-ДД."
-            ) from None
-        first_day = values.get("day")
-        if field == "until" and first_day and value < first_day:
-            raise ValueError(
-                "Последний день повторов должен быть не раньше первой даты."
-            )
+        validate_date_field(field, value, values)
     elif field in TIME_FIELDS:
-        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
-            raise ValueError("Введите время в формате ЧЧ:ММ, например 09:30.")
-        other_field = {"start": "end", "end": "start"}.get(field)
-        if other_field and value == values.get(other_field):
-            raise ValueError("Время начала и окончания должно различаться.")
+        validate_time_field(field, value, values)
     elif field == "period":
-        periods = PERIODS if draft["kind"] == "event" else PERIODS.keys() - {"daily"}
-        if value not in periods:
+        if not period_allowed(draft["kind"], value):
             raise ValueError("Выберите частоту кнопкой.")
     elif len(value) > (1000 if field == "note" else 180):
         raise ValueError("Сократите текст и попробуйте ещё раз.")
@@ -176,19 +192,14 @@ async def accept_value(message, state, draft, value):
         await message.answer(str(error))
         return
     values = draft["values"]
-    values[field] = value
-    cleared = None
+    changes = {field: value}
     if field == "due_date" and value is None:
-        cleared = "due_time"
+        changes["due_time"] = None
     elif field == "period" and value == "once":
-        cleared = "until"
-    if cleared:
-        values[cleared] = None
+        changes["until"] = None
+    values.update(changes)
     if draft.get("record_id") is not None:
-        draft.setdefault("changed", {})
-        draft["changed"][field] = value
-        if cleared:
-            draft["changed"][cleared] = None
+        draft.setdefault("changed", {}).update(changes)
     draft.pop("custom", None)
     if field == "day" and until_needs_replacement(values):
         draft["field"] = "until"
@@ -198,7 +209,8 @@ async def accept_value(message, state, draft, value):
         await show_review(message, state, draft)
         return
     fields = draft["fields"]
-    for next_field in fields[fields.index(field) + 1 :]:
+    start = fields.index(field) + 1
+    for next_field in fields[start:]:
         if applicable(next_field, values):
             draft["field"] = next_field
             await ask_field(message, state, draft)

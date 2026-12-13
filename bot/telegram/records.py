@@ -4,7 +4,11 @@ from .views import entry_card, entry_key, inline, task_caption
 
 
 def parse_id(value):
-    if not value.isascii() or not value.isdecimal() or not 1 <= len(value) <= 19:
+    if (
+        not value.isascii()
+        or not value.isdecimal()
+        or not 1 <= len(value) <= 19
+    ):
         raise ValueError("Запись недоступна.")
     key = int(value)
     if not 0 < key <= 2**63 - 1:
@@ -16,11 +20,10 @@ class Records:
     def __init__(self, app):
         self.app = app
 
-    async def task_card(self, message, owner, local_now, key, done, edit, state):
-        task = next(
-            (task for task in self.app.tasks(owner, done=done) if task["id"] == key),
-            None,
-        )
+    async def task_card(
+        self, message, owner, local_now, key, done, edit, state
+    ):
+        task = self.app.task(owner, key, done=done)
         if task is None:
             return "Дело недоступно. Откройте список заново."
         if edit:
@@ -29,9 +32,14 @@ class Records:
             controls = []
             if not done:
                 controls = [
-                    [("Готово", f"done:{key}"), ("Изменить", f"edit-task:{key}")],
+                    [
+                        ("Готово", f"done:{key}"),
+                        ("Изменить", f"edit-task:{key}"),
+                    ],
                 ]
-            controls.append([("К делам", "tasks:done" if done else "tasks:open")])
+            controls.append(
+                [("К делам", "tasks:done" if done else "tasks:open")]
+            )
             await message.answer(
                 task_caption(task, local_now), reply_markup=inline(controls)
             )
@@ -64,7 +72,9 @@ class Records:
         kind = entry["kind"]
         if action == "view":
             entry_ref = entry_key(entry)
-            cancel_label = "Отменить пару" if kind == "class" else "Отменить встречу"
+            cancel_label = (
+                "Отменить пару" if kind == "class" else "Отменить встречу"
+            )
             controls = inline(
                 [
                     [
@@ -86,12 +96,21 @@ class Records:
             }
             await forms.choose_field(message, state, draft)
         elif action in {"move", "cancel"}:
-            draft = {"mode": action, "kind": kind, "entry": entry, "values": {}}
+            draft = {
+                "mode": action,
+                "kind": kind,
+                "entry": entry,
+                "values": {},
+            }
             if entry.get("period", "once") == "once":
                 await self.choose_scope(message, state, draft, "one")
             else:
                 await forms.store_phase(state, draft, "scope")
-                label = "Только эту пару" if kind == "class" else "Только эту встречу"
+                label = (
+                    "Только эту пару"
+                    if kind == "class"
+                    else "Только эту встречу"
+                )
                 await message.answer(
                     "Выберите, какие вхождения изменить.",
                     reply_markup=inline(
@@ -99,10 +118,16 @@ class Records:
                             [forms.flow_button(draft, label, "scope:one")],
                             [
                                 forms.flow_button(
-                                    draft, "Эту и все следующие", "scope:following"
+                                    draft,
+                                    "Эту и все следующие",
+                                    "scope:following",
                                 )
                             ],
-                            [forms.flow_button(draft, "Отменить ввод", "abort")],
+                            [
+                                forms.flow_button(
+                                    draft, "Отменить ввод", "abort"
+                                )
+                            ],
                         ]
                     ),
                 )

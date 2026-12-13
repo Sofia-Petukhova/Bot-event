@@ -54,14 +54,18 @@ class TelegramDialogs:
                 message, owner, local_now.date(), local_now, today=True
             )
         elif value == "Выбрать дату":
-            await self.navigation.calendar(message, state, {}, local_now.date())
+            await self.navigation.calendar(
+                message, state, {}, local_now.date()
+            )
         elif value == "Дела":
             await state.clear()
             await self.navigation.task_list(message, owner, local_now)
         elif value in SECTION_LABELS.values():
             await state.clear()
             kind = next(
-                kind for kind, title in SECTION_LABELS.items() if title == value
+                kind
+                for kind, title in SECTION_LABELS.items()
+                if title == value
             )
             await self.navigation.agenda(
                 message, owner, local_now.date(), local_now, kind=kind
@@ -74,13 +78,17 @@ class TelegramDialogs:
             )
             await message.answer(description)
 
-    async def receive_callback(self, callback: CallbackQuery, state: FSMContext):
+    async def receive_callback(
+        self, callback: CallbackQuery, state: FSMContext
+    ):
         result = None
         try:
             result = await self.dispatch_callback(callback, state)
         except (LookupError, ValueError) as error:
             result = (
-                str(error) if isinstance(error, ValueError) else "Запись недоступна."
+                str(error)
+                if isinstance(error, ValueError)
+                else "Запись недоступна."
             )
         finally:
             await callback.answer(result)
@@ -93,8 +101,9 @@ class TelegramDialogs:
             return None
         zone = self.app.zone(owner)
         if action == "done" and len(payload) == 1 and zone:
-            self.app.complete(owner, parse_id(payload[0]))
-            return "✅ Выполнено"
+            if self.app.complete(owner, parse_id(payload[0])):
+                return "✅ Выполнено"
+            return "Дело уже выполнено или недоступно."
         if not isinstance(message, Message):
             return "Кнопка недоступна."
         if action == "f" and len(payload) >= 2:
@@ -107,6 +116,13 @@ class TelegramDialogs:
         if not zone:
             return "Сначала укажите часовой пояс через /start."
         local_now = self.navigation.local_now(zone)
+        return await self.menu_callback(
+            message, state, owner, local_now, action, payload
+        )
+
+    async def menu_callback(
+        self, message, state, owner, local_now, action, payload
+    ):
         if action == "new" and payload in (["task"], ["class"], ["event"]):
             await self.workflow.start_new(message, state, payload[0])
         elif action == "tasks" and payload in (["open"], ["done"]):
@@ -114,7 +130,9 @@ class TelegramDialogs:
             await self.navigation.task_list(
                 message, owner, local_now, done=payload[0] == "done"
             )
-        elif action == "task" and len(payload) == 2 and payload[1] in {"0", "1"}:
+        elif (
+            action == "task" and len(payload) == 2 and payload[1] in {"0", "1"}
+        ):
             await state.clear()
             return await self.records.task_card(
                 message,
@@ -146,7 +164,9 @@ class TelegramDialogs:
             )
         elif action == "entry" and len(payload) == 4:
             await state.clear()
-            return await self.records.entry_action(message, state, owner, payload)
+            return await self.records.entry_action(
+                message, state, owner, payload
+            )
         return None
 
 

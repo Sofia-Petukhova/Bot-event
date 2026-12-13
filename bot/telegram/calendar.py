@@ -19,11 +19,14 @@ MONTHS = (
 )
 
 
-def parse_day(value):
-    day = date.fromisoformat(value)
-    if day.isoformat() != value:
-        raise ValueError("Введите дату в формате ГГГГ-ММ-ДД.")
-    return day
+def parse_day(value: str) -> date:
+    try:
+        day = date.fromisoformat(value)
+        if day.isoformat() == value:
+            return day
+    except ValueError:
+        pass
+    raise ValueError("Введите существующую дату в формате ГГГГ-ММ-ДД.")
 
 
 def month_picker(month, token):
@@ -32,12 +35,20 @@ def month_picker(month, token):
     def month_button(label, year, number):
         return (label, f"f:{token}:month:{year:04d}-{number:02d}-01")
 
-    rows = [[(label, "noop") for label in ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")]]
+    rows = [
+        [
+            (label, "noop")
+            for label in ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+        ]
+    ]
     weeks = calendar.Calendar().monthdayscalendar(month.year, month.month)
     for week in weeks:
         rows.append(
             [
-                (str(day), f"f:{token}:day:{month.replace(day=day).isoformat()}")
+                (
+                    str(day),
+                    f"f:{token}:day:{month.replace(day=day).isoformat()}",
+                )
                 if day
                 else ("·", "noop")
                 for day in week
