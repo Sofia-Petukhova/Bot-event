@@ -13,7 +13,7 @@ def occurrence_days(
     start: date,
     end: date,
 ) -> Iterator[date]:
-    """Yield original dates in an inclusive window, anchored at the first date."""
+    """Yield dates in the inclusive window, anchored at first."""
     interval = PERIOD_DAYS[period]
     lower = max(first, start)
     upper = min(end, until) if until is not None else end

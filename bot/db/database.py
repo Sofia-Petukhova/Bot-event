@@ -1,4 +1,4 @@
-"""Short-lived SQLite transactions shared by all writers in one command."""
+"""One SQLite transaction per application command."""
 
 import sqlite3
 from contextlib import contextmanager

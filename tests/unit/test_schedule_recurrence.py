@@ -17,5 +17,7 @@ def test_biweekly_period_is_anchored_at_first_day_and_includes_last_day():
 
 def test_unbounded_daily_period_can_reach_end_of_date_range():
     assert list(
-        occurrence_days(date(2026, 1, 3), "daily", None, date(9999, 12, 30), date.max)
+        occurrence_days(
+            date(2026, 1, 3), "daily", None, date(9999, 12, 30), date.max
+        )
     ) == [date(9999, 12, 30), date.max]

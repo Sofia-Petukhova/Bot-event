@@ -9,7 +9,9 @@ def init(conn):
 
 
 def zone(conn, owner):
-    row = conn.execute("SELECT zone FROM profiles WHERE owner=?", (owner,)).fetchone()
+    row = conn.execute(
+        "SELECT zone FROM profiles WHERE owner=?", (owner,)
+    ).fetchone()
     return row["zone"] if row else None
 
 

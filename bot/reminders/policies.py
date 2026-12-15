@@ -7,9 +7,11 @@ from datetime import time as local_time
 from zoneinfo import ZoneInfo
 
 
-def _utc_notice(local: datetime, lead: timedelta = timedelta()) -> datetime | None:
-    # Apply the offset and lead time together. The deadline itself may be
-    # outside the UTC range even when an earlier notification is representable.
+def _utc_notice(
+    local: datetime, lead: timedelta = timedelta()
+) -> datetime | None:
+    # Apply both adjustments at once. Only the reminder needs to fit
+    # into the range of representable UTC times.
     adjustment = local.utcoffset() + lead
     try:
         utc = local.replace(tzinfo=None) - adjustment
@@ -18,7 +20,9 @@ def _utc_notice(local: datetime, lead: timedelta = timedelta()) -> datetime | No
     return utc.replace(tzinfo=timezone.utc)
 
 
-def _exact_times(day: date, clock: local_time, zone: ZoneInfo) -> list[datetime | None]:
+def _exact_times(
+    day: date, clock: local_time, zone: ZoneInfo
+) -> list[datetime | None]:
     deadline = datetime.combine(day, clock, zone)
     return [_utc_notice(deadline, timedelta(hours=hours)) for hours in (24, 1)]
 
@@ -43,5 +47,9 @@ def notice_times(
     if time is None:
         moments = _date_only_times(deadline_day, zone)
     else:
-        moments = _exact_times(deadline_day, local_time.fromisoformat(time), zone)
-    return [moment for moment in moments if moment is not None and moment > now]
+        moments = _exact_times(
+            deadline_day, local_time.fromisoformat(time), zone
+        )
+    return [
+        moment for moment in moments if moment is not None and moment > now
+    ]
