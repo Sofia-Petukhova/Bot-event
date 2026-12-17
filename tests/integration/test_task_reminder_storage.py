@@ -22,7 +22,7 @@ def conn():
 def test_completion_preserves_deadline_and_includes_tasks_without_deadlines(
     conn,
 ):
-    dated = tasks.save(conn, 1, "Отчёт", "2026-11-27", None)
+    dated = tasks.save(conn, 1, "Отчет", "2026-11-27", None)
     undated = tasks.save(conn, 1, "Конспект", None, None)
     tasks.complete(conn, 1, dated, MOMENT)
     tasks.complete(conn, 1, undated, MOMENT)
@@ -58,9 +58,9 @@ def test_tasks_are_private_and_can_be_edited_in_place(conn):
 
 
 def test_task_dates_are_stored_in_calendar_format(conn):
-    tasks.save(conn, 1, "  Отчёт  ", "20261127", "16:00")
+    tasks.save(conn, 1, "  Отчет  ", "20261127", "16:00")
     [task] = tasks.list_tasks(conn, 1, False)
-    assert task["title"] == "Отчёт"
+    assert task["title"] == "Отчет"
     assert task["due_date"] == "2026-11-27"
 
 
@@ -93,8 +93,8 @@ def test_clear_series_matches_only_owner_entry_and_original_date_range(conn):
 
 def test_task_and_reminder_changes_roll_back_together(conn):
     with pytest.raises(RuntimeError, match="откат"), conn:
-        task_id = tasks.save(conn, 1, "Отчёт", "2026-11-27", None)
-        reminders.replace(conn, 1, "task", str(task_id), [(MOMENT, "Отчёт")])
+        task_id = tasks.save(conn, 1, "Отчет", "2026-11-27", None)
+        reminders.replace(conn, 1, "task", str(task_id), [(MOMENT, "Отчет")])
         raise RuntimeError("откат")
     assert tasks.list_tasks(conn, 1, False) == []
     assert conn.execute("SELECT COUNT(*) FROM reminders").fetchone()[0] == 0
@@ -119,10 +119,10 @@ def test_ensure_adds_new_times_and_preserves_pending_or_sent_rows(conn):
 
 
 def test_completed_task_cannot_be_rescheduled_from_an_old_dialog(conn):
-    task_id = tasks.save(conn, 1, "Отчёт", "2026-11-27", None)
+    task_id = tasks.save(conn, 1, "Отчет", "2026-11-27", None)
     tasks.complete(conn, 1, task_id, MOMENT)
     with pytest.raises(LookupError):
-        tasks.save(conn, 1, "Отчёт", "2026-11-28", None, task_id)
+        tasks.save(conn, 1, "Отчет", "2026-11-28", None, task_id)
     [task] = tasks.list_tasks(conn, 1, True)
     assert task["due_date"] == "2026-11-27"
 
@@ -143,6 +143,6 @@ def test_open_lists_read_existing_extreme_deadlines_in_different_time_zones(
     for owner in (1, 2):
         assert [row["urgency"] for row in reopened.tasks(owner)] == [
             "overdue",
-            "none",
+            "later",
             "soon",
         ]

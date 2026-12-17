@@ -77,10 +77,11 @@ class TaskCommands:
 
     @staticmethod
     def _notice_text(task):
-        return (
-            f"Дело: {task['title']}\n"
-            f"Срок: {task['due_date']} {task['due_time'] or ''}"
-        ).strip()
+        text = f"Дело: {task['title']}"
+        if not task["due_date"]:
+            return text
+        time = task["due_time"] or "до конца дня"
+        return f"{text}\nСрок: {task['due_date']} {time}"
 
     def refill(self, conn, owner, tz, now):
         for task in self.records.list_tasks(conn, owner, done=False):

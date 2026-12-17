@@ -10,9 +10,12 @@ from bot.tasks import urgency
     ("day", "time", "now", "expected"),
     [
         (None, None, "2026-11-20T17:00:00+00:00", "none"),
-        ("2026-11-27", None, "2026-11-20T17:00:00+00:00", "none"),
+        ("2026-11-27", None, "2026-11-20T16:59:59+00:00", "later"),
+        ("2026-11-27", None, "2026-11-20T17:00:00+00:00", "soon"),
         ("2026-11-27", None, "2026-11-20T17:00:01+00:00", "soon"),
-        ("2026-11-27", None, "2026-11-27T16:59:59+00:00", "soon"),
+        ("2026-11-27", None, "2026-11-26T17:00:00+00:00", "soon"),
+        ("2026-11-27", None, "2026-11-26T17:00:01+00:00", "urgent"),
+        ("2026-11-27", None, "2026-11-27T16:59:59+00:00", "urgent"),
         ("2026-11-27", None, "2026-11-27T17:00:00+00:00", "overdue"),
         ("2026-11-27", "12:00", "2026-11-27T05:00:00+00:00", "overdue"),
     ],
@@ -39,14 +42,14 @@ def test_urgency_at_deadline_boundaries(day, time, now, expected):
             "19:30",
             "Etc/GMT+5",
             "9999-12-31T23:30:00+00:00",
-            "soon",
+            "urgent",
         ),
         (
             "9999-12-31",
             None,
             "Etc/GMT-14",
             "9999-12-31T09:59:59+00:00",
-            "soon",
+            "urgent",
         ),
         (
             "9999-12-31",
@@ -55,7 +58,13 @@ def test_urgency_at_deadline_boundaries(day, time, now, expected):
             "9999-12-31T10:00:00+00:00",
             "overdue",
         ),
-        ("9999-12-31", None, "Etc/GMT+5", "9999-12-31T23:59:59+00:00", "soon"),
+        (
+            "9999-12-31",
+            None,
+            "Etc/GMT+5",
+            "9999-12-31T23:59:59+00:00",
+            "urgent",
+        ),
     ],
 )
 def test_urgency_at_first_and_last_iso_dates(day, time, tz, now, expected):

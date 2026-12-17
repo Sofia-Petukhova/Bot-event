@@ -117,7 +117,7 @@ def test_worker_only_sends_current_notifications_and_passes_task_id(connect):
         reminders.replace(
             conn, 123, "event", "8:2026-11-27", [(past, "Встреча")]
         )
-        reminders.replace(conn, 999, "task", "9", [(past, "Отменённое дело")])
+        reminders.replace(conn, 999, "task", "9", [(past, "Отмененное дело")])
         reminders.replace(conn, 999, "task", "9", [])
 
     deliveries = []

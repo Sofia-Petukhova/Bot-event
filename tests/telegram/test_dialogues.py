@@ -438,7 +438,8 @@ def test_calendar_opens_completed_tasks_and_recurring_occurrence_actions():
         chat = Chat(app)
         await chat.send("Выбрать дату")
         await chat.send("2026-11-21")
-        assert "✅ Выполнено" in chat.messages[-1].text
+        assert "✅ Курсовая" in chat.messages[-1].text
+        assert "Выполнено" in chat.messages[-1].text
         await chat.send("Выбрать дату")
         await chat.send("2026-11-28")
         await chat.press("Алгебра · Семинар")
@@ -569,6 +570,46 @@ def test_done_callback_rejects_missing_or_completed_task(tmp_path):
     asyncio.run(scenario())
 
 
+def test_task_indicators_across_lists_cards_and_zone_changes(tmp_path):
+    from bot.bootstrap import build_app
+
+    async def scenario():
+        now = datetime(2027, 1, 13, 7, tzinfo=timezone.utc)
+        app = build_app(tmp_path / "colors.db", lambda: now)
+        app.set_zone(12, "Europe/Moscow")
+        app.save_task(12, "Курсовая", "2027-01-21", "10:00")
+        app.save_task(12, "Практика", "2027-01-20", "10:00")
+        app.save_task(12, "План", "2027-01-14", "10:00")
+        app.save_task(12, "Отчет", "2027-01-13", "10:01")
+        app.save_task(12, "Тест", "2027-01-13", "10:00")
+        app.save_task(12, "Книги")
+        chat = Chat(app)
+        await chat.send("Дела")
+        text = chat.messages[-1].text
+        assert "🟢 Курсовая · 2027-01-21 10:00 · Осталось 8 дн." in text
+        assert "🟡 Практика · 2027-01-20 10:00 · Осталось 7 дн." in text
+        assert "🟡 План · 2027-01-14 10:00 · Осталось 1 дн." in text
+        assert "🟠 Отчет · 2027-01-13 10:01 · Осталось 1 мин" in text
+        assert "🔴 Тест · 2027-01-13 10:00 · Просрочено" in text
+        assert "⚪ Книги · Без срока" in text
+        await chat.send("Сегодня")
+        assert "🔴 Тест" in chat.messages[-1].text
+        assert "🟠 Отчет" in chat.messages[-1].text
+        app.change_zone(12, "Asia/Krasnoyarsk", "instant")
+        await chat.send("Дела")
+        await chat.press("Курсовая")
+        assert chat.messages[-1].text == (
+            "🟢 Курсовая · 2027-01-21 14:00 · Осталось 8 дн."
+        )
+        await chat.press("Готово")
+        await chat.send("Дела")
+        await chat.press("Выполненные")
+        assert "✅ Курсовая" in chat.messages[-1].text
+        assert "Осталось" not in chat.messages[-1].text
+
+    asyncio.run(scenario())
+
+
 def test_date_only_caption_counts_up_to_next_midnight(tmp_path):
     from bot.bootstrap import build_app
 
@@ -579,6 +620,7 @@ def test_date_only_caption_counts_up_to_next_midnight(tmp_path):
         app.save_task(12, "Сдать работу", "2026-12-17")
         chat = Chat(app)
         await chat.send("Дела")
+        assert "🟠 Сдать работу" in chat.messages[-1].text
         assert "Осталось 1 ч" in chat.messages[-1].text
 
     asyncio.run(scenario())

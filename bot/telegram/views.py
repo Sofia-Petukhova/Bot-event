@@ -17,6 +17,7 @@ PERIODS = {
 }
 
 TIMEZONE_BUTTON = "Часовой пояс"
+DEADLINE_MARKERS = {"later": "🟢", "soon": "🟡", "urgent": "🟠"}
 MAIN_BUTTONS = (
     ("Сегодня", "Выбрать дату"),
     ("Расписание", "Дела"),
@@ -91,12 +92,13 @@ def task_caption(task, local_now):
         deadline = f"{task['due_date']} {task['due_time'] or 'до конца дня'}"
         line += f" · {deadline}"
     if task["done"]:
-        line += " · ✅ Выполнено"
-    elif task.get("urgency") == "overdue":
-        line += " · 🔴 Просрочено"
-    elif task.get("urgency") == "soon" and task["due_date"]:
-        line += f" · 🟡 Осталось {remaining(task, local_now)}"
-    return line
+        return f"✅ {line} · Выполнено"
+    if not task["due_date"]:
+        return f"⚪ {line} · Без срока"
+    if task["urgency"] == "overdue":
+        return f"🔴 {line} · Просрочено"
+    marker = DEADLINE_MARKERS[task["urgency"]]
+    return f"{marker} {line} · Осталось {remaining(task, local_now)}"
 
 
 def task_items(tasks, local_now):

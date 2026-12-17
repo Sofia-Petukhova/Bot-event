@@ -22,7 +22,7 @@ def task_values(
         due_date is None or time.fromisoformat(due_time).tzinfo is not None
     ):
         raise ValueError(
-            "Для дедлайна укажите дату и местное время без смещения."
+            "Выберите дату и укажите местное время, например 09:30."
         )
     return title, due_date, due_time
 
@@ -53,6 +53,8 @@ def urgency(
     remaining = time_until_deadline(due_date, due_time, ZoneInfo(tz), now)
     if remaining <= timedelta():
         return "overdue"
-    if remaining >= timedelta(days=7):
-        return "none"
-    return "soon"
+    if remaining < timedelta(days=1):
+        return "urgent"
+    if remaining <= timedelta(days=7):
+        return "soon"
+    return "later"

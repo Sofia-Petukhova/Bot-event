@@ -34,8 +34,12 @@ def test_optional_deadline_and_completion_under_deadline_date(app):
     app.complete(1, a)
     assert app.tasks(1, done=True)[0]["id"] == a
 
-    b = app.save_task(1, "Отчёт", "2026-11-27")
+    b = app.save_task(1, "Отчет", "2026-11-27")
     assert len(queue(app)) == 2
+    assert all(
+        row["text"] == "Дело: Отчет\nСрок: 2026-11-27 до конца дня"
+        for row in queue(app)
+    )
     app.complete(1, b)
     assert not queue(app)
     archived = app.agenda(1, "2026-11-27")
@@ -68,7 +72,7 @@ def test_atomic_move_and_one_reminder_left(app, monkeypatch):
 
 def test_two_users_local_due_dates(app):
     for owner in (1, 2):
-        app.save_task(owner, "Учёба", "2026-11-26")
+        app.save_task(owner, "Учеба", "2026-11-26")
     # 12:30 in Krasnoyarsk and 08:30 in Moscow. The Moscow student still
     # has both local 09:00 reminders ahead.
     assert len(queue(app)) == 3
@@ -94,7 +98,7 @@ def test_biweekly_lesson_without_notifications(app):
 
 
 def test_old_timezone_button_cannot_reschedule_saved_items(app):
-    app.save_task(1, "Отчёт", "2026-11-27", "12:00")
+    app.save_task(1, "Отчет", "2026-11-27", "12:00")
     original = queue(app)
     with pytest.raises(ValueError):
         app.set_zone(1, "Europe/Moscow")
@@ -103,9 +107,9 @@ def test_old_timezone_button_cannot_reschedule_saved_items(app):
 
 
 def test_change_zone_replans_only_owners_open_tasks_and_events(app):
-    app.save_task(1, "Отчёт", "2026-11-26", "16:00")
+    app.save_task(1, "Отчет", "2026-11-26", "16:00")
     app.save_task(1, "Работа", "2026-11-26")
-    done = app.save_task(1, "Зачёт", "2026-11-26", "12:00")
+    done = app.save_task(1, "Зачет", "2026-11-26", "12:00")
     app.complete(1, done)
     app.save_entry(1, "event", "Клуб", "2026-11-26", "17:00")
     app.save_task(2, "Семинар", "2026-11-27")
@@ -123,7 +127,7 @@ def test_change_zone_replans_only_owners_open_tasks_and_events(app):
 
 
 def test_zone_change_rolls_back_on_queue_failure(app, monkeypatch):
-    app.save_task(1, "Отчёт", "2026-11-26", "16:00")
+    app.save_task(1, "Отчет", "2026-11-26", "16:00")
     original = queue(app)
 
     def fail(*args):
@@ -246,23 +250,23 @@ def test_edited_series_updates_text_for_moved_slot(app):
 
 
 def test_task_deadline_change_replaces_old_notices(app):
-    task = app.save_task(1, "Отчёт", "2026-11-26", "16:00")
-    app.save_task(1, "Отчёт", "2026-11-27", "16:00", task_id=task)
+    task = app.save_task(1, "Отчет", "2026-11-26", "16:00")
+    app.save_task(1, "Отчет", "2026-11-27", "16:00", task_id=task)
     assert len(queue(app)) == 2
     assert all("2026-11-27" in row["text"] for row in queue(app))
-    app.save_task(1, "Отчёт", task_id=task)
+    app.save_task(1, "Отчет", task_id=task)
     assert not queue(app)
 
 
 def test_task_and_agenda_use_the_same_canonical_date(app):
-    task = app.save_task(1, "Отчёт", "20261127", "16:00")
+    task = app.save_task(1, "Отчет", "20261127", "16:00")
     [item] = app.agenda(1, "2026-11-27")["tasks"]
     assert item["id"] == task
     assert all("2026-11-27" in row["text"] for row in queue(app))
 
 
 def test_task_card_lookup_checks_owner_and_status(app):
-    task = app.save_task(1, "Отчёт", "2026-11-26")
+    task = app.save_task(1, "Отчет", "2026-11-26")
     assert app.task(1, task) == app.tasks(1)[0]
     assert app.task(2, task) is None
     assert app.task(1, task, done=True) is None
@@ -320,9 +324,9 @@ def test_cancel_series_preserves_retry_for_retired_segment(tmp_path):
     ("title", "day", "time"),
     [
         ("  ", None, None),
-        ("Отчёт", None, "12:00"),
-        ("Отчёт", "2026-02-29", None),
-        ("Отчёт", "2026-11-25", "12:00+03:00"),
+        ("Отчет", None, "12:00"),
+        ("Отчет", "2026-02-29", None),
+        ("Отчет", "2026-11-25", "12:00+03:00"),
     ],
 )
 def test_invalid_task_does_not_change_storage(app, title, day, time):
