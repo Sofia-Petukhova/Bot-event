@@ -1,18 +1,28 @@
 """Run the personal planner via python -m bot.main."""
 
+import argparse
 import asyncio
 import logging
 import os
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import (
+    TelegramNetworkError,
+    TelegramNotFound,
+    TelegramUnauthorizedError,
+)
 from aiogram.fsm.storage.memory import SimpleEventIsolation
+from aiogram.utils.token import TokenValidationError
 
 from bot.bootstrap import build_app
 from bot.db import reminders
 from bot.reminders import run_worker
 from bot.telegram import build_router
 from bot.telegram.delivery import TelegramSender
+
+RECONNECT_DELAY = 15
+logger = logging.getLogger(__name__)
 
 
 def bot_token() -> str:
@@ -30,8 +40,38 @@ def bot_token() -> str:
     return value
 
 
-async def serve() -> None:
-    bot = Bot(bot_token())
+async def connect(bot, *, check_only):
+    while True:
+        try:
+            user = await asyncio.wait_for(bot.me(), timeout=12)
+        except (TelegramUnauthorizedError, TelegramNotFound):
+            raise SystemExit("Telegram отклонил BOT_TOKEN.") from None
+        except (TelegramNetworkError, asyncio.TimeoutError):
+            message = (
+                "Нет соединения с api.telegram.org. "
+                "Проверьте сеть и доступ к Telegram."
+            )
+            if check_only:
+                raise SystemExit(message) from None
+            logger.warning("%s Повтор через %s с.", message, RECONNECT_DELAY)
+            await asyncio.sleep(RECONNECT_DELAY)
+        else:
+            logger.info("Telegram доступен. Бот @%s", user.username)
+            return
+
+
+async def serve(*, check_only=False) -> None:
+    try:
+        bot = Bot(bot_token())
+    except TokenValidationError:
+        raise SystemExit("Проверьте формат BOT_TOKEN в .env.") from None
+    async with bot:
+        await connect(bot, check_only=check_only)
+        if not check_only:
+            await run_planner(bot)
+
+
+async def run_planner(bot) -> None:
     app = build_app(os.environ.get("BOT_DB", "data/bot.sqlite3"))
     dp = Dispatcher(events_isolation=SimpleEventIsolation())
     dp.include_router(build_router(app))
@@ -63,12 +103,19 @@ async def serve() -> None:
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
-        await bot.session.close()
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Зачётный план")
+    parser.add_argument(
+        "--check", action="store_true", help="Проверить подключение и выйти"
+    )
+    args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(serve())
+    try:
+        asyncio.run(serve(check_only=args.check))
+    except KeyboardInterrupt:
+        logger.info("Бот остановлен.")
 
 
 if __name__ == "__main__":

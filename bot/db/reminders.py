@@ -124,6 +124,54 @@ def _cancel(conn, where: str, params: tuple) -> None:
     )
 
 
+def clear_future(conn, owner: int, now: datetime) -> None:
+    """Keep past attempts and delivery history on zone changes."""
+    conn.execute(
+        "DELETE FROM reminders WHERE owner=? AND status='pending' "
+        "AND scheduled_at>?",
+        (owner, now.timestamp()),
+    )
+
+
+def delivery_history(conn, owner, since, now):
+    return conn.execute(
+        "SELECT kind,key,scheduled_at FROM reminders WHERE owner=? "
+        "AND scheduled_at>=? AND status<>'cancelled' "
+        "AND (scheduled_at<=? OR status<>'pending')",
+        (owner, since.timestamp(), now.timestamp()),
+    ).fetchall()
+
+
+def cover(conn, owner, kind, key, at):
+    """Reserve a shifted alert whose earlier equivalent was handled."""
+    conn.execute(
+        "INSERT INTO reminders "
+        "(owner,kind,key,scheduled_at,next_attempt_at,text,status) "
+        "VALUES (?,?,?,?,?,'','covered') "
+        "ON CONFLICT(owner,kind,key,scheduled_at) DO NOTHING",
+        (owner, kind, key, at.timestamp(), at.timestamp()),
+    )
+
+
+def clear_date_only(conn, owner, now):
+    conn.execute(
+        "DELETE FROM reminders WHERE owner=? AND kind='task' "
+        "AND status='pending' AND scheduled_at>? AND key IN "
+        "(SELECT CAST(id AS TEXT) FROM tasks WHERE owner=? "
+        "AND due_time IS NULL AND done=0)",
+        (owner, now.timestamp(), owner),
+    )
+
+
+def pending_events(conn, owner):
+    rows = conn.execute(
+        "SELECT DISTINCT key FROM reminders WHERE owner=? AND kind='event' "
+        "AND status IN ('pending','sending')",
+        (owner,),
+    )
+    return [tuple(row[0].split(":", 1)) for row in rows]
+
+
 def recover_interrupted(conn) -> int:
     """Mark interrupted deliveries as unknown to avoid duplicates."""
     cursor = conn.execute(

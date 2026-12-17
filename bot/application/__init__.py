@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from .schedule import ScheduleCommands
 from .tasks import TaskCommands
+from .zone_change import STRATEGIES, apply_change
 
 
 class App:
@@ -114,11 +115,31 @@ class App:
                 raise ValueError("Часовой пояс уже выбран.")
             self.profiles.set_zone(conn, owner, tz)
 
+    def zone_counts(self, owner: int) -> dict[str, int]:
+        with self.db.transaction() as conn:
+            counts = self.schedule.records.counts(conn, owner)
+            tasks = self.task_commands.records.list_tasks(conn, owner, False)
+            counts["task"] = sum(bool(t["due_date"]) for t in tasks)
+            return counts
+
+    def change_zone(self, owner: int, tz: str, mode: str = "local") -> None:
+        """Replan future reminders only after explicit confirmation."""
+        ZoneInfo(tz)
+        if mode not in STRATEGIES:
+            raise ValueError("Неизвестный способ смены часового пояса.")
+        with self.db.transaction(write=True) as conn:
+            old = self.profiles.zone(conn, owner)
+            if old == tz:
+                return
+            apply_change(conn, self, owner, old, tz, STRATEGIES[mode])
+
     def agenda(self, owner: int, day: str, today: bool = False) -> dict:
         with self.db.transaction() as conn:
             due, overdue = self.task_commands.for_day(conn, owner, day, today)
             return {
-                "entries": self.schedule.records.entries(conn, owner, day),
+                "entries": self.schedule.records.entries(
+                    conn, owner, day, self.profiles.zone(conn, owner)
+                ),
                 "tasks": due,
                 "overdue": overdue,
             }

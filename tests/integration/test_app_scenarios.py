@@ -102,6 +102,40 @@ def test_old_timezone_button_cannot_reschedule_saved_items(app):
     assert queue(app) == original
 
 
+def test_change_zone_replans_only_owners_open_tasks_and_events(app):
+    app.save_task(1, "Отчёт", "2026-11-26", "16:00")
+    app.save_task(1, "Работа", "2026-11-26")
+    done = app.save_task(1, "Зачёт", "2026-11-26", "12:00")
+    app.complete(1, done)
+    app.save_entry(1, "event", "Клуб", "2026-11-26", "17:00")
+    app.save_task(2, "Семинар", "2026-11-27")
+    other = [r for r in queue(app) if r["owner"] == 2]
+    app.change_zone(1, "Europe/Moscow")
+    assert app.zone(1) == "Europe/Moscow"
+    assert [r for r in queue(app) if r["owner"] == 2] == other
+    expected = [(25, 6), (25, 13), (25, 14), (26, 6), (26, 12), (26, 13)]
+    assert sorted(
+        r["scheduled_at"] for r in queue(app) if r["owner"] == 1
+    ) == [
+        datetime(2026, 11, day, hour, tzinfo=timezone.utc).timestamp()
+        for day, hour in expected
+    ]
+
+
+def test_zone_change_rolls_back_on_queue_failure(app, monkeypatch):
+    app.save_task(1, "Отчёт", "2026-11-26", "16:00")
+    original = queue(app)
+
+    def fail(*args):
+        raise RuntimeError("queue unavailable")
+
+    monkeypatch.setattr(reminders, "ensure", fail)
+    with pytest.raises(RuntimeError, match="queue unavailable"):
+        app.change_zone(1, "Europe/Moscow")
+    assert app.zone(1) == "Asia/Krasnoyarsk"
+    assert queue(app) == original
+
+
 def test_event_following_cancellation_removes_descendant_notices(tmp_path):
     app = build_app(
         tmp_path / "series.db",

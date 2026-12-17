@@ -1,6 +1,8 @@
 import re
 from secrets import token_hex
 
+from aiogram.types import ReplyKeyboardRemove
+
 from bot.schedule import period_allowed
 
 from .calendar import parse_day
@@ -95,6 +97,12 @@ def until_needs_replacement(values):
 
 
 async def ask_field(message, state, draft):
+    if draft["field"] == "title" and not draft.get("keyboard_hidden"):
+        await message.answer(
+            "Чтобы вернуться в меню, нажмите «Отменить ввод».",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        draft["keyboard_hidden"] = True
     await store_phase(state, draft, "field")
     field = draft["field"]
     rows = []

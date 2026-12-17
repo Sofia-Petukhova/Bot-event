@@ -1,6 +1,6 @@
 from aiogram import F, Router
 from aiogram.enums import ChatType
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
@@ -8,10 +8,10 @@ from . import forms
 from .calendar import parse_day
 from .navigation import Navigation
 from .records import Records, parse_id
-from .views import SECTION_LABELS
+from .views import MAIN_BUTTONS, SECTION_LABELS, TIMEZONE_BUTTON
 from .workflow import Workflow
 
-MENU = {"Сегодня", "Выбрать дату", "Дела", *SECTION_LABELS.values()}
+MENU = {label for row in MAIN_BUTTONS for label in row}
 
 
 class TelegramDialogs:
@@ -27,14 +27,25 @@ class TelegramDialogs:
         draft = (await state.get_data()).get("flow", {})
         phase = draft.get("phase")
         value = message.text.strip() if message.text else ""
-        if phase == "zone":
+        if phase in {"zone_method", "zone_confirm"}:
+            await message.answer(
+                "Выберите действие под сообщением о смене пояса."
+            )
+            return
+        if phase == "zone" and value not in MENU:
             await self.navigation.save_zone(message, state, owner, value)
+            return
+        if draft.get("onboarding"):
+            if phase == "zone" or value == TIMEZONE_BUTTON:
+                await self.navigation.choose_zone(message, state, draft)
+            else:
+                await self.navigation.show_zone_prompt(message, draft)
             return
         if not zone:
             await self.navigation.start(message, state)
             return
         local_now = self.navigation.local_now(zone)
-        if phase == "field" and value not in MENU:
+        if phase == "field":
             field = draft["field"]
             if field == "period" or (
                 field == "lesson_type" and not draft.get("custom")
@@ -48,7 +59,13 @@ class TelegramDialogs:
                 message, state, draft, owner, local_now, value
             )
             return
-        if value == "Сегодня":
+        await self.handle_menu(message, state, value, local_now, phase)
+
+    async def handle_menu(self, message, state, value, local_now, phase):
+        owner = message.from_user.id
+        if value == TIMEZONE_BUTTON:
+            await self.navigation.timezone_menu(message, state)
+        elif value == "Сегодня":
             await state.clear()
             await self.navigation.agenda(
                 message, owner, local_now.date(), local_now, today=True
@@ -100,6 +117,9 @@ class TelegramDialogs:
         if action == "noop":
             return None
         zone = self.app.zone(owner)
+        draft = (await state.get_data()).get("flow", {})
+        if draft.get("onboarding") and action != "f":
+            return "Сначала выберите часовой пояс."
         if action == "done" and len(payload) == 1 and zone:
             if self.app.complete(owner, parse_id(payload[0])):
                 return "✅ Выполнено"
@@ -107,10 +127,9 @@ class TelegramDialogs:
         if not isinstance(message, Message):
             return "Кнопка недоступна."
         if action == "f" and len(payload) >= 2:
-            draft = (await state.get_data()).get("flow", {})
             if draft.get("token") != payload[0]:
                 return "Эта кнопка уже не действует."
-            return await self.workflow.flow_callback(
+            return await self.route_flow(
                 message, state, owner, zone, draft, payload[1:]
             )
         if not zone:
@@ -118,6 +137,19 @@ class TelegramDialogs:
         local_now = self.navigation.local_now(zone)
         return await self.menu_callback(
             message, state, owner, local_now, action, payload
+        )
+
+    async def route_flow(self, message, state, owner, zone, draft, payload):
+        if draft["phase"] in {"zone_method", "zone_confirm"}:
+            return await self.navigation.zone_action(
+                message, state, owner, draft, payload
+            )
+        if draft.get("onboarding"):
+            return await self.navigation.onboarding_action(
+                message, state, owner, draft, payload
+            )
+        return await self.workflow.flow_callback(
+            message, state, owner, zone, draft, payload
         )
 
     async def menu_callback(
@@ -176,6 +208,9 @@ def build_router(app) -> Router:
     router.message.filter(F.chat.type == ChatType.PRIVATE, F.from_user)
     router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
     router.message.register(dialogs.navigation.start, CommandStart())
+    router.message.register(
+        dialogs.navigation.timezone_menu, Command("timezone")
+    )
     router.message.register(dialogs.receive_message)
     router.callback_query.register(dialogs.receive_callback)
     return router

@@ -114,10 +114,8 @@ class Workflow:
     async def flow_callback(self, message, state, owner, zone, draft, payload):
         action, *args = payload
         phase = draft["phase"]
-        if phase == "onboard" and action == "zones":
-            await self.navigation.choose_zone(message, state, draft)
-        elif (
-            phase in {"onboard", "zone"}
+        if (
+            phase == "zone"
             and action == "zone"
             and len(args) == 1
             and args[0] in ZONES

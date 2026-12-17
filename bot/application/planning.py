@@ -26,14 +26,20 @@ def fill_events(
     today = now.astimezone(ZoneInfo(tz)).date()
     end = today + timedelta(days=3)
     for item in schedule.entries_between(
-        conn, owner, today.isoformat(), end.isoformat()
+        conn, owner, today.isoformat(), end.isoformat(), tz, planning=True
     ):
         day = item["day"]
         if item["kind"] != "event" or (
             series is not None and item["id"] not in series
         ):
             continue
-        times = notice_times(day, item["start"], tz, now)
+        moment = item["_moment"]
+        times = notice_times(
+            moment.date().isoformat(),
+            moment.time().isoformat(),
+            moment.tzinfo.key,
+            now,
+        )
         # Keep due messages and retries intact during a refill.
         text = event_text(item, day, item["start"])
         key = f"{item['id']}:{item['original_day']}"

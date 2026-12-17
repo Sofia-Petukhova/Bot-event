@@ -195,6 +195,18 @@ def test_onboarding_persists_iana_zone_and_today_uses_it():
         app = Application()
         chat = Chat(app, owner=66)
         await chat.send("/start")
+        greeting, question = chat.messages
+        assert greeting.reply_markup.remove_keyboard
+        for label in (
+            "Сегодня",
+            "Выбрать дату",
+            "Расписание",
+            "Дела",
+            "Мероприятия",
+            "Часовой пояс",
+        ):
+            assert label in greeting.text
+        assert "Красноярск" in question.text
         assert "03:30" in chat.messages[-1].text
         await chat.press("Выбрать другой часовой пояс")
         await chat.send("invalid")
@@ -202,8 +214,139 @@ def test_onboarding_persists_iana_zone_and_today_uses_it():
         await chat.send("Asia/Vladivostok")
         assert app.zones[66] == "Asia/Vladivostok"
         await chat.send("/start")
+        assert "Владивосток" in chat.messages[-1].text
+        await chat.press("Да")
         await chat.send("Сегодня")
         assert app.agenda_days == [(66, "2026-11-21", True)]
+
+    asyncio.run(scenario())
+
+
+def test_restart_blocks_menu_and_old_callbacks_until_zone_choice(tmp_path):
+    from bot.bootstrap import build_app
+
+    async def scenario():
+        app = build_app(tmp_path / "restart.db")
+        app.set_zone(12, "Europe/Moscow")
+        task = app.save_task(12, "Отчёт", "2030-01-02", "10:00")
+        chat = Chat(app)
+        await chat.send("Дела")
+        old_add = chat.button("Добавить дело")
+        await chat.send("/start")
+        assert chat.messages[-2].reply_markup.remove_keyboard
+        assert "Москва" in chat.messages[-1].text
+        old_yes = chat.button("Да")
+        for action in (old_add, f"done:{task}", "tasks:open"):
+            await chat.update(callback=action)
+            assert "часовой пояс" in chat.bot.requests[-1].text
+        assert app.tasks(12)[0]["id"] == task
+        for text in ("Дела", "Сегодня", "Выбрать дату", "Расписание"):
+            await chat.send(text)
+            assert "часовой пояс" in chat.messages[-1].text
+        await chat.send("/timezone")
+        await chat.update(callback=old_yes)
+        assert "не действует" in chat.bot.requests[-1].text
+        await chat.press("Красноярск")
+        assert app.zone(12) == "Europe/Moscow"
+        assert "10:00 → 14:00" in chat.messages[-1].text
+        await chat.press("✈️ Перевести время записей")
+        assert "Дела — 1" in chat.messages[-1].text
+        await chat.press("Подтвердить")
+        assert app.zone(12) == "Asia/Krasnoyarsk"
+        assert app.tasks(12)[0]["due_time"] == "14:00"
+        assert chat.messages[-1].reply_markup.keyboard
+        await chat.send("Дела")
+        assert "Отчёт" in chat.messages[-1].text
+
+    asyncio.run(scenario())
+
+
+def test_menu_labels_are_valid_titles_and_cancel_restores_navigation():
+    async def scenario():
+        app = Application()
+        chat = Chat(app)
+        for label in (
+            "Сегодня",
+            "Дела",
+            "Расписание",
+            "Мероприятия",
+            "Выбрать дату",
+            "Часовой пояс",
+        ):
+            await chat.send("Дела")
+            await chat.press("Добавить дело")
+            await chat.send(label)
+            assert "дедлайна" in chat.messages[-1].text
+            await chat.press("Пропустить")
+            await chat.press("Подтвердить")
+            assert app.saved_tasks[-1][1] == label
+        await chat.send("Расписание")
+        await chat.press("Добавить пару")
+        await chat.send("Расписание")
+        await chat.press("Отменить ввод")
+        await chat.send("Сегодня")
+        assert app.agenda_days[-1][-1] is True
+
+    asyncio.run(scenario())
+
+
+def test_timezone_button_after_onboarding_and_from_calendar(tmp_path):
+    from bot.bootstrap import build_app
+
+    async def scenario():
+        app = build_app(tmp_path / "buttons.db")
+        chat = Chat(app)
+        await chat.send("/start")
+        await chat.press("Да")
+        row = chat.messages[-1].reply_markup.keyboard[-1]
+        assert [button.text for button in row] == [
+            "Мероприятия",
+            "Часовой пояс",
+        ]
+        await chat.send(row[1].text)
+        await chat.press("Москва")
+        assert app.zone(12) == "Europe/Moscow"
+        await chat.send("Выбрать дату")
+        await chat.send("Часовой пояс")
+        await chat.press("Отменить ввод")
+        assert app.zone(12) == "Europe/Moscow"
+        await chat.send("/start")
+        await chat.press("Да")
+        assert chat.messages[-1].reply_markup.keyboard[-1] == row
+
+    asyncio.run(scenario())
+
+
+def test_timezone_change_requires_fresh_confirmation(tmp_path):
+    from bot.bootstrap import build_app
+
+    async def scenario():
+        app = build_app(tmp_path / "profile.db")
+        app.set_zone(12, "UTC")
+        app.save_entry(
+            12, "event", "Планёрка", "2030-01-02", "10:00", "weekly"
+        )
+        chat = Chat(app)
+        await chat.send("/timezone")
+        assert "город" in chat.messages[-1].text
+        await chat.press("Москва")
+        assert app.zone(12) == "UTC"
+        await chat.press("✈️ Перевести время записей")
+        old = chat.button("Подтвердить")
+        await chat.press("Назад")
+        await chat.press("Отмена")
+        await chat.update(callback=old)
+        assert app.zone(12) == "UTC"
+        await chat.send("/timezone")
+        await chat.send("Europe/Moscow")
+        await chat.press("🕐 Оставить время без изменений")
+        assert "Мероприятия — 1" in chat.messages[-1].text
+        await chat.press("Подтвердить")
+        assert app.zone(12) == "Europe/Moscow"
+        assert app.entries(12, "2030-01-02")[0]["start"] == "10:00"
+        await chat.send("Часовой пояс")
+        await chat.press("Москва")
+        assert chat.messages[-1].reply_markup.keyboard
 
     asyncio.run(scenario())
 
@@ -491,13 +634,17 @@ def test_edit_review_explains_series_scope_for_title():
     asyncio.run(scenario())
 
 
-def test_main_menu_interrupts_title_entry():
+def test_start_restores_main_menu_and_invalidates_title_entry():
     async def scenario():
         app = Application()
         chat = Chat(app)
         await chat.send("Дела")
         await chat.press("Добавить дело")
+        assert chat.messages[-2].reply_markup.remove_keyboard
         previous_abort = chat.button("Отменить ввод")
+        await chat.send("/start")
+        await chat.press("Да")
+        assert chat.messages[-1].reply_markup.keyboard
         await chat.send("Сегодня")
         assert app.agenda_days[0][2] is True
         await chat.update(callback=previous_abort)

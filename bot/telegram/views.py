@@ -1,3 +1,5 @@
+from datetime import timezone
+
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -14,10 +16,11 @@ PERIODS = {
     "biweekly": "Раз в две недели",
 }
 
+TIMEZONE_BUTTON = "Часовой пояс"
 MAIN_BUTTONS = (
     ("Сегодня", "Выбрать дату"),
     ("Расписание", "Дела"),
-    ("Мероприятия",),
+    ("Мероприятия", TIMEZONE_BUTTON),
 )
 ENTRY_LABELS = {"class": "Пара", "event": "Мероприятие"}
 ENTRY_ADD = {"class": "Добавить пару", "event": "Добавить мероприятие"}
@@ -64,9 +67,12 @@ def main_keyboard():
 
 
 def remaining(task, local_now):
-    delta = time_until_deadline(
-        task["due_date"], task["due_time"], local_now.tzinfo, local_now
-    )
+    if task.get("deadline") is not None:
+        delta = task["deadline"] - local_now.astimezone(timezone.utc)
+    else:
+        delta = time_until_deadline(
+            task["due_date"], task["due_time"], local_now.tzinfo, local_now
+        )
     minutes = max(0, int(delta.total_seconds() // 60))
     if minutes == 0:
         return "меньше минуты"
@@ -121,6 +127,8 @@ def entry_caption(entry):
     interval = entry["start"]
     if entry.get("end"):
         interval += f"–{entry['end']}"
+        if entry.get("end_day") and entry["end_day"] != entry["day"]:
+            interval += f" ({entry['end_day']})"
     return f"{interval} · {entry_title(entry)}"
 
 

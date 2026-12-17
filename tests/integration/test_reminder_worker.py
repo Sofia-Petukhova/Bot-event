@@ -9,6 +9,89 @@ from bot.db import reminders
 from bot.reminders import run_worker
 
 
+def test_connector_failure_retries_after_restart_without_duplicates(connect):
+    from aiogram.exceptions import TelegramNetworkError
+    from aiogram.methods import SendMessage
+    from aiohttp import ClientConnectorError
+
+    from bot.telegram.delivery import TelegramSender
+
+    now = datetime(2026, 12, 17, 7, tzinfo=timezone.utc)
+    delivered = []
+    attempted = asyncio.Event()
+
+    class Transport:
+        async def send_message(self, owner, text, reply_markup):
+            attempted.set()
+            if not online:
+                error = TelegramNetworkError(
+                    method=SendMessage(chat_id=owner, text=text),
+                    message="Connection failed",
+                )
+                error.original = ClientConnectorError(
+                    None, ConnectionRefusedError()
+                )
+                raise error
+            delivered.append((owner, text))
+
+    async def attempt():
+        attempted.clear()
+        worker = asyncio.create_task(
+            run_worker(
+                connect,
+                TelegramSender(Transport()),
+                queue=reminders,
+                clock=lambda: now,
+            )
+        )
+        try:
+            await asyncio.wait_for(attempted.wait(), timeout=1)
+        finally:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
+
+    with closing(connect()) as conn, conn:
+        reminders.ensure(conn, 1, "task", "7", [(now, "Тест")])
+
+    async def scenario():
+        nonlocal online, now
+        await attempt()
+        with closing(connect()) as conn:
+            row = conn.execute("SELECT * FROM reminders").fetchone()
+            assert row["status"] == "pending"
+            assert row["next_attempt_at"] > now.timestamp()
+        online = True
+        now += timedelta(minutes=5)
+        await attempt()
+        with closing(connect()) as conn, conn:
+            assert reminders.claim_due(conn, now) is None
+        assert delivered == [(1, "Тест")]
+
+    online = False
+    asyncio.run(scenario())
+
+
+def test_timeout_after_request_is_not_retried():
+    from aiogram.exceptions import TelegramNetworkError
+    from aiogram.methods import SendMessage
+
+    from bot.telegram.delivery import TelegramSender
+
+    class Transport:
+        async def send_message(self, owner, text, reply_markup):
+            error = TelegramNetworkError(
+                method=SendMessage(chat_id=owner, text=text),
+                message="Read timeout",
+            )
+            error.original = asyncio.TimeoutError()
+            raise error
+
+    with pytest.raises(TelegramNetworkError) as caught:
+        asyncio.run(TelegramSender(Transport())(1, "Тест"))
+    assert getattr(caught.value, "retry_after", None) is None
+
+
 class RateLimit(Exception):
     retry_after = 30
 

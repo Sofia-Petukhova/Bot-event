@@ -23,14 +23,19 @@ class ScheduleCommands:
         self, owner: int, *, kind: str, **fields: str | None
     ) -> int:
         with self.db.transaction(write=True) as conn:
-            key = self.records.save_entry(conn, owner, kind=kind, **fields)
+            tz = self.profiles.zone(conn, owner)
+            key = self.records.save_entry(
+                conn, owner, kind=kind, tz=tz, **fields
+            )
             if kind == "event":
                 self._fill(conn, owner, {key})
             return key
 
     def entries(self, owner: int, day: str) -> list[dict]:
         with self.db.transaction() as conn:
-            return self.records.entries(conn, owner, day)
+            return self.records.entries(
+                conn, owner, day, self.profiles.zone(conn, owner)
+            )
 
     def move(
         self,
@@ -43,7 +48,14 @@ class ScheduleCommands:
     ) -> None:
         with self.db.transaction(write=True) as conn:
             retired = self.records.move(
-                conn, owner, entry_id, original_day, new_day, new_start, scope
+                conn,
+                owner,
+                entry_id,
+                original_day,
+                new_day,
+                new_start,
+                scope,
+                tz=self.profiles.zone(conn, owner),
             )
             self._clear(conn, owner, entry_id, original_day, scope, retired)
             self._fill(conn, owner)
@@ -78,18 +90,25 @@ class ScheduleCommands:
     ) -> None:
         with self.db.transaction(write=True) as conn:
             item = self.records.edit_entry(
-                conn, owner, entry_id, fields, original_day=original_day
+                conn,
+                owner,
+                entry_id,
+                fields,
+                original_day=original_day,
+                tz=self.profiles.zone(conn, owner),
             )
             if item["kind"] == "event":
-                moved = self.records.moved_slots(conn, entry_id)
+                tz = self.profiles.zone(conn, owner)
                 for day in self.queue.active_days(conn, owner, entry_id):
-                    slot = moved.get(day, (day, item["start"]))
+                    slot = self.records.occurrence(
+                        conn, owner, entry_id, day, tz
+                    )
                     self.queue.update_text(
                         conn,
                         owner,
                         "event",
                         f"{entry_id}:{day}",
-                        event_text(item, *slot),
+                        event_text(item, slot["day"], slot["start"]),
                     )
                 # Insert newly eligible times without replacing retries.
                 self._fill(conn, owner, {entry_id})

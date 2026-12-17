@@ -38,7 +38,7 @@ async def run_worker(connect, send, *, queue, clock=utc_now) -> None:
                 queue.finish(conn, notice["id"], "unknown")
             raise
         except Exception as exc:
-            # Telegram rate limiting explicitly rejects this attempt.
+            # Only retry known rejections and pre-request failures.
             delay = getattr(exc, "retry_after", None)
             with closing(connect()) as conn, conn:
                 if delay is None:
@@ -46,11 +46,15 @@ async def run_worker(connect, send, *, queue, clock=utc_now) -> None:
                     logger.warning(
                         "Unknown delivery result for reminder %s",
                         notice["id"],
-                        exc_info=True,
                     )
                 else:
                     retry_at = clock() + timedelta(seconds=max(1, delay))
                     queue.retry(conn, notice["id"], retry_at)
+                    logger.warning(
+                        "Reminder %s deferred for %s seconds",
+                        notice["id"],
+                        delay,
+                    )
         else:
             with closing(connect()) as conn, conn:
                 queue.finish(conn, notice["id"], "sent")

@@ -1,6 +1,14 @@
 """Telegram adapter for the reminder worker."""
 
+from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiohttp import ClientConnectorError
+
+
+class ConnectionUnavailable(Exception):
+    """The request could not leave the client. A retry is safe."""
+
+    retry_after = 30
 
 
 class TelegramSender:
@@ -14,4 +22,10 @@ class TelegramSender:
                 text="Готово", callback_data=f"done:{task_id}"
             )
             keyboard = InlineKeyboardMarkup(inline_keyboard=[[button]])
-        await self.bot.send_message(owner, text, reply_markup=keyboard)
+        try:
+            await self.bot.send_message(owner, text, reply_markup=keyboard)
+        except TelegramNetworkError as error:
+            cause = getattr(error, "original", None) or error.__cause__
+            if isinstance(cause or error.__context__, ClientConnectorError):
+                raise ConnectionUnavailable from None
+            raise
