@@ -1,6 +1,13 @@
 from . import forms
 from .calendar import parse_day
-from .views import entry_card, entry_key, inline, task_caption
+from .views import (
+    MAIN_MENU_BUTTON,
+    entry_card,
+    entry_key,
+    inline,
+    scope_label,
+    task_caption,
+)
 
 
 def parse_id(value):
@@ -9,10 +16,10 @@ def parse_id(value):
         or not value.isdecimal()
         or not 1 <= len(value) <= 19
     ):
-        raise ValueError("Запись недоступна.")
+        raise ValueError("Откройте список заново и выберите нужную запись.")
     key = int(value)
     if not 0 < key <= 2**63 - 1:
-        raise ValueError("Запись недоступна.")
+        raise ValueError("Откройте список заново и выберите нужную запись.")
     return key
 
 
@@ -25,7 +32,7 @@ class Records:
     ):
         task = self.app.task(owner, key, done=done)
         if task is None:
-            return "Дело недоступно. Откройте список заново."
+            return 'Не могу найти это дело. Откройте раздел "Дела" заново.'
         if edit:
             await self.edit_task(message, state, task)
         else:
@@ -40,6 +47,7 @@ class Records:
             controls.append(
                 [("К делам", "tasks:done" if done else "tasks:open")]
             )
+            controls.append([MAIN_MENU_BUTTON])
             await message.answer(
                 task_caption(task, local_now), reply_markup=inline(controls)
             )
@@ -68,12 +76,12 @@ class Records:
             None,
         )
         if entry is None:
-            return "Запись недоступна. Откройте сводку заново."
+            return "Не могу найти эту запись. Откройте нужную дату заново."
         kind = entry["kind"]
         if action == "view":
             entry_ref = entry_key(entry)
             cancel_label = (
-                "Отменить пару" if kind == "class" else "Отменить встречу"
+                "Отменить пару" if kind == "class" else "Отменить мероприятие"
             )
             controls = inline(
                 [
@@ -82,6 +90,7 @@ class Records:
                         ("Перенести", f"entry:move:{entry_ref}"),
                     ],
                     [(cancel_label, f"entry:cancel:{entry_ref}")],
+                    [MAIN_MENU_BUTTON],
                 ]
             )
             await message.answer(entry_card(entry), reply_markup=controls)
@@ -106,30 +115,21 @@ class Records:
                 await self.choose_scope(message, state, draft, "one")
             else:
                 await forms.store_phase(state, draft, "scope")
-                label = (
-                    "Только эту пару"
-                    if kind == "class"
-                    else "Только эту встречу"
-                )
+                items = "пары" if kind == "class" else "мероприятия"
+                verb = "перенести" if action == "move" else "отменить"
+                rows = [
+                    [
+                        forms.flow_button(
+                            draft, scope_label(kind, scope), f"scope:{scope}"
+                        )
+                    ]
+                    for scope in ("one", "following")
+                ]
+                rows.append([forms.menu_button(draft)])
                 await message.answer(
-                    "Выберите, какие вхождения изменить.",
-                    reply_markup=inline(
-                        [
-                            [forms.flow_button(draft, label, "scope:one")],
-                            [
-                                forms.flow_button(
-                                    draft,
-                                    "Эту и все следующие",
-                                    "scope:following",
-                                )
-                            ],
-                            [
-                                forms.flow_button(
-                                    draft, "Отменить ввод", "abort"
-                                )
-                            ],
-                        ]
-                    ),
+                    f"Какие {items} {verb}?\n"
+                    f"{entry['title']} · {day} в {entry['start']}",
+                    reply_markup=inline(rows),
                 )
         return None
 

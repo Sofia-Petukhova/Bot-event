@@ -10,31 +10,41 @@ from aiogram.types import (
 from bot.tasks import time_until_deadline
 
 PERIODS = {
-    "once": "Однократно",
-    "daily": "Ежедневно",
-    "weekly": "Еженедельно",
+    "once": "Один раз",
+    "daily": "Каждый день",
+    "weekly": "Каждую неделю",
     "biweekly": "Раз в две недели",
 }
 
+PLAN_BUTTON = "Запланировать"
+CLASSES_BUTTON = "Расписание пар"
 TIMEZONE_BUTTON = "Часовой пояс"
+RESTART_BUTTON = "Начать заново"
+MAIN_MENU_LABEL = "Главное меню"
+MAIN_MENU_BUTTON = (MAIN_MENU_LABEL, "menu")
 DEADLINE_MARKERS = {"later": "🟢", "soon": "🟡", "urgent": "🟠"}
 MAIN_BUTTONS = (
-    ("Сегодня", "Выбрать дату"),
-    ("Расписание", "Дела"),
+    ("Сегодня", PLAN_BUTTON),
+    (CLASSES_BUTTON, "Дела"),
     ("Мероприятия", TIMEZONE_BUTTON),
+    (RESTART_BUTTON,),
 )
 ENTRY_LABELS = {"class": "Пара", "event": "Мероприятие"}
-ENTRY_ADD = {"class": "Добавить пару", "event": "Добавить мероприятие"}
-SECTION_LABELS = {"class": "Расписание", "event": "Мероприятия"}
+ADD_BUTTONS = {
+    "task": "Добавить дело",
+    "class": "Добавить пару",
+    "event": "Добавить мероприятие",
+}
+SECTION_LABELS = {"class": CLASSES_BUTTON, "event": "Мероприятия"}
 FIELD_LABELS = {
     "title": "Название",
-    "due_date": "Дата дедлайна",
-    "due_time": "Время дедлайна",
+    "due_date": "Дата",
+    "due_time": "Время",
     "day": "Дата",
     "start": "Время начала",
     "end": "Время окончания",
     "period": "Повторение",
-    "until": "Последний день повторов",
+    "until": "Повторять до",
     "room": "Аудитория",
     "teacher": "Преподаватель",
     "lesson_type": "Тип занятия",
@@ -64,6 +74,7 @@ def main_keyboard():
             [KeyboardButton(text=text) for text in row] for row in MAIN_BUTTONS
         ],
         resize_keyboard=True,
+        one_time_keyboard=True,
     )
 
 
@@ -128,7 +139,7 @@ def entry_title(entry):
 def entry_caption(entry):
     interval = entry["start"]
     if entry.get("end"):
-        interval += f"–{entry['end']}"
+        interval += f"-{entry['end']}"
         if entry.get("end_day") and entry["end_day"] != entry["day"]:
             interval += f" ({entry['end_day']})"
     return f"{interval} · {entry_title(entry)}"
@@ -144,20 +155,49 @@ def entry_card(entry):
     ]
     period = entry.get("period", "once")
     if period != "once":
-        until = entry.get("until") or "Без ограничения"
-        lines.append(f"Последний день повторов: {until}")
+        until = entry.get("until")
+        lines.append(
+            f"Повторять до {until} включительно"
+            if until
+            else "Без даты окончания"
+        )
     for field in ("room", "teacher", "place", "note"):
         if entry.get(field):
             lines.append(f"{FIELD_LABELS[field]}: {entry[field]}")
     return "\n".join(lines)
 
 
+def scope_label(kind, scope):
+    if kind == "class":
+        return "Только эту пару" if scope == "one" else "Эту и все следующие"
+    return (
+        "Только это мероприятие" if scope == "one" else "Это и все следующие"
+    )
+
+
+def saved_message(draft):
+    mode = draft["mode"]
+    if mode == "task":
+        return "Дело сохранено."
+    is_class = draft["kind"] == "class"
+    if mode == "entry":
+        return "Пара сохранена." if is_class else "Мероприятие сохранено."
+    if draft["scope"] == "following":
+        action = "перенесены" if mode == "move" else "отменены"
+        items = "Пары" if is_class else "Мероприятия"
+        return f"{items} {action} начиная с выбранной даты."
+    if mode == "move":
+        return "Пара перенесена." if is_class else "Мероприятие перенесено."
+    return "Пара отменена." if is_class else "Мероприятие отменено."
+
+
 def review_text(draft):
     data = draft["values"]
     if draft["mode"] == "task":
-        deadline = data.get("due_date") or "Без дедлайна"
-        if data.get("due_date"):
-            deadline += f" {data.get('due_time') or 'до конца дня'}"
+        deadline = data.get("due_date")
+        if not deadline:
+            return f"Проверьте дело\n{data['title']}\nБез срока"
+        deadline += f" {data.get('due_time') or 'до конца дня'}"
         return f"Проверьте дело\n{data['title']}\nСрок: {deadline}"
     if draft["mode"] == "entry":
         text = "Проверьте запись\n" + entry_card(
@@ -167,27 +207,27 @@ def review_text(draft):
             draft.get("record_id") is not None
             and data.get("period", "once") != "once"
         ):
+            what = (
+                "этой пары"
+                if draft["kind"] == "class"
+                else "этого мероприятия"
+            )
             text += (
-                "\n\nИзменения применятся ко всем вхождениям выбранной серии. "
-                "Если серия разделена переносом, "
-                "изменится только выбранная часть."
+                f"\n\nИзменятся все повторы {what}, в том числе прошедшие. "
+                "Если вы меняли расписание с определенной даты, "
+                "повторы до и после нее редактируются отдельно."
             )
         return text
 
     entry = draft["entry"]
-    scope = draft["scope"]
-    if scope == "following":
-        selection = "Это и все следующие вхождения"
-    elif entry["kind"] == "class":
-        selection = "Только эту пару"
-    else:
-        selection = "Только эту встречу"
-    text = f"{entry['title']}\n{entry['day']} {entry['start']}\n{selection}"
+    text = f"{entry['title']}\n{entry['day']} в {entry['start']}"
+    if entry.get("period", "once") != "once":
+        text += "\n" + scope_label(entry["kind"], draft["scope"])
     if draft["mode"] == "cancel":
         return f"Подтвердите отмену\n{text}"
     return (
         f"Проверьте перенос\n{text}\n"
-        f"Новая дата: {data['new_day']} {data['new_start']}"
+        f"Перенести на {data['new_day']} в {data['new_start']}"
     )
 
 

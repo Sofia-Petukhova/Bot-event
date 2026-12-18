@@ -1,12 +1,10 @@
 import re
 from secrets import token_hex
 
-from aiogram.types import ReplyKeyboardRemove
-
 from bot.schedule import period_allowed
 
 from .calendar import parse_day
-from .views import FIELD_LABELS, PERIODS, inline, review_text
+from .views import FIELD_LABELS, MAIN_MENU_LABEL, PERIODS, inline, review_text
 
 TASK_FIELDS = ("title", "due_date", "due_time")
 ENTRY_FIELDS = {
@@ -47,32 +45,49 @@ LESSON_TYPES = {
     "3": "Семинар",
     "4": "Другое",
 }
+TITLE_PROMPTS = {
+    "task": "Введите название дела.",
+    "class": "Введите название пары.",
+    "event": "Введите название мероприятия.",
+}
 PROMPTS = {
-    "title": "Введите название.",
-    "day": (
-        "Выберите дату первого вхождения или введите её в формате ГГГГ-ММ-ДД."
+    "due_date": (
+        "К какому дню нужно закончить дело?\n"
+        "Выберите дату или введите ее в формате ГГГГ-ММ-ДД. "
+        'Если срока нет, нажмите "Пропустить".'
     ),
-    "due_date": "Выберите дату дедлайна или введите её в формате ГГГГ-ММ-ДД.",
-    "new_day": "Выберите новую дату или введите её в формате ГГГГ-ММ-ДД.",
+    "new_day": (
+        "На какой день перенести? Выберите дату "
+        "или введите ее в формате ГГГГ-ММ-ДД."
+    ),
     "until": (
-        "Выберите последний день повторов включительно "
-        "или введите его в формате ГГГГ-ММ-ДД."
+        "До какого числа повторять?\n"
+        "Выберите дату или введите ее в формате ГГГГ-ММ-ДД. "
+        "Этот день тоже учитывается. "
+        'Если даты окончания нет, нажмите "Пропустить".'
     ),
-    "start": "Введите время начала в формате ЧЧ:ММ.",
-    "end": "Введите время окончания в формате ЧЧ:ММ.",
-    "due_time": "Введите время дедлайна в формате ЧЧ:ММ.",
-    "new_start": "Введите новое время начала в формате ЧЧ:ММ.",
-    "period": "Выберите частоту повторения.",
-    "room": "Введите аудиторию.",
-    "teacher": "Введите фамилию или ФИО преподавателя.",
+    "start": "Напишите время начала, например 09:30.",
+    "end": ("Во сколько закончится пара? Напишите время, например 11:30."),
+    "due_time": (
+        "К какому времени нужно закончить дело?\n"
+        "Напишите время, например 18:30. "
+        'Нажмите "Пропустить", чтобы оставить срок до конца дня.'
+    ),
+    "new_start": ("На какое время перенести? Напишите время, например 14:30."),
+    "room": "В какой аудитории пройдет пара?",
+    "teacher": "Кто ведет пару? Напишите имя или фамилию преподавателя.",
     "lesson_type": "Выберите тип занятия.",
-    "place": "Введите место.",
-    "note": "Введите заметку.",
+    "place": "Где пройдет мероприятие? Укажите место или пришлите ссылку.",
+    "note": "Что еще важно помнить? Добавьте заметку или пропустите этот шаг.",
 }
 
 
 def flow_button(draft, text, action):
     return text, f"f:{draft['token']}:{action}"
+
+
+def menu_button(draft):
+    return flow_button(draft, MAIN_MENU_LABEL, "abort")
 
 
 async def store_phase(state, draft, phase):
@@ -96,14 +111,15 @@ def until_needs_replacement(values):
     return until is not None and until < values["day"]
 
 
-async def ask_field(message, state, draft):
-    if draft["field"] == "title" and not draft.get("keyboard_hidden"):
-        await message.answer(
-            "Чтобы вернуться в меню, нажмите «Отменить ввод».",
-            reply_markup=ReplyKeyboardRemove(),
-        )
-        draft["keyboard_hidden"] = True
-    await store_phase(state, draft, "field")
+def field_controls(draft):
+    rows = []
+    if can_skip(draft["field"], draft.get("kind")):
+        rows.append([flow_button(draft, "Пропустить", "skip")])
+    rows.append([menu_button(draft)])
+    return rows
+
+
+def field_keyboard(draft):
     field = draft["field"]
     rows = []
     if field in DATE_FIELDS:
@@ -119,19 +135,38 @@ async def ask_field(message, state, draft):
             [flow_button(draft, label, f"value:{index}")]
             for index, label in LESSON_TYPES.items()
         )
-    if can_skip(field, draft.get("kind")):
-        rows.append([flow_button(draft, "Пропустить", "skip")])
-    rows.append([flow_button(draft, "Отменить ввод", "abort")])
-    prompt = PROMPTS[field]
+    return inline(rows + field_controls(draft))
+
+
+def field_prompt(draft):
+    field = draft["field"]
+    if field == "title":
+        return TITLE_PROMPTS[draft.get("kind", "task")]
+    if field == "day":
+        name = "пары" if draft["kind"] == "class" else "мероприятия"
+        return f"Выберите дату {name} или введите ее в формате ГГГГ-ММ-ДД."
+    if field == "period":
+        if draft["kind"] == "class":
+            return "Как часто проходит эта пара?"
+        return "Как часто проходит это мероприятие?"
     if field == "lesson_type" and draft.get("custom"):
-        prompt = "Введите свой тип занятия."
-    elif field == "until" and until_needs_replacement(draft["values"]):
-        prompt = (
-            "Прежняя дата окончания раньше новой первой даты. "
-            "Укажите новый последний день повторов в формате ГГГГ-ММ-ДД "
-            "или нажмите «Пропустить», чтобы снять ограничение."
+        return 'Введите свой вариант, например "Консультация".'
+    if field == "until" and until_needs_replacement(draft["values"]):
+        day = draft["values"]["day"]
+        until = draft["values"]["until"]
+        return (
+            f"Вы перенесли начало на {day}, а повторы заканчиваются {until}. "
+            f"Выберите {day} или более позднюю дату. "
+            'Чтобы повторять без даты окончания, нажмите "Пропустить".'
         )
-    await message.answer(prompt, reply_markup=inline(rows))
+    return PROMPTS[field]
+
+
+async def ask_field(message, state, draft, *, prompt=None):
+    await store_phase(state, draft, "field")
+    await message.answer(
+        prompt or field_prompt(draft), reply_markup=field_keyboard(draft)
+    )
 
 
 async def show_review(message, state, draft):
@@ -139,7 +174,7 @@ async def show_review(message, state, draft):
     rows = [[flow_button(draft, "Подтвердить", "confirm")]]
     if draft["mode"] != "cancel":
         rows.append([flow_button(draft, "Исправить", "correct")])
-    rows.append([flow_button(draft, "Отменить ввод", "abort")])
+    rows.append([menu_button(draft)])
     await message.answer(review_text(draft), reply_markup=inline(rows))
 
 
@@ -151,34 +186,41 @@ async def choose_field(message, state, draft):
         if applicable(field, draft["values"])
     ]
     rows.append([flow_button(draft, "К карточке", "review")])
-    rows.append([flow_button(draft, "Отменить ввод", "abort")])
-    await message.answer("Какое поле изменить?", reply_markup=inline(rows))
+    rows.append([menu_button(draft)])
+    await message.answer("Что хотите изменить?", reply_markup=inline(rows))
 
 
 def validate_date_field(field, value, values):
     parse_day(value)
     if field == "until" and value < values["day"]:
         raise ValueError(
-            "Последний день повторов должен быть не раньше первой даты."
+            f"Повторы начинаются {values['day']}. "
+            "Выберите этот день или более позднюю дату."
         )
 
 
 def validate_time_field(field, value, values):
     if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
-        raise ValueError("Введите время в формате ЧЧ:ММ, например 09:30.")
+        raise ValueError(
+            "Проверьте время. Введите его в формате ЧЧ:ММ, например 09:30."
+        )
     other_field = {"start": "end", "end": "start"}.get(field)
     if other_field and value == values.get(other_field):
-        raise ValueError("Время начала и окончания должно различаться.")
+        raise ValueError(
+            "Начало и конец пары совпадают. Выберите другое время."
+        )
 
 
 def clean_value(field, value, draft):
     if value is None:
         if not can_skip(field, draft.get("kind")):
-            raise ValueError("Это поле обязательно.")
+            raise ValueError(
+                "Этот шаг нельзя пропустить. " + field_prompt(draft)
+            )
         return "once" if field == "period" else None
     value = value.strip()
     if not value:
-        raise ValueError("Введите непустое значение.")
+        raise ValueError("Пришлите ответ текстом. " + field_prompt(draft))
     values = draft["values"]
     if field in DATE_FIELDS:
         validate_date_field(field, value, values)
@@ -186,10 +228,23 @@ def clean_value(field, value, draft):
         validate_time_field(field, value, values)
     elif field == "period":
         if not period_allowed(draft["kind"], value):
-            raise ValueError("Выберите частоту кнопкой.")
-    elif len(value) > (1000 if field == "note" else 180):
-        raise ValueError("Сократите текст и попробуйте ещё раз.")
+            raise ValueError("Выберите один из вариантов повтора ниже.")
+    else:
+        limit = 1000 if field == "note" else 180
+        if len(value) > limit:
+            raise ValueError(f"Сократите текст до {limit} символов.")
     return value
+
+
+async def accept_text(message, state, draft, value):
+    field = draft["field"]
+    if field == "period" or (
+        field == "lesson_type" and not draft.get("custom")
+    ):
+        prompt = f"{field_prompt(draft)} Нажмите на нужный вариант ниже."
+        await ask_field(message, state, draft, prompt=prompt)
+        return
+    await accept_value(message, state, draft, value)
 
 
 async def accept_value(message, state, draft, value):
@@ -197,8 +252,9 @@ async def accept_value(message, state, draft, value):
     try:
         value = clean_value(field, value, draft)
     except ValueError as error:
-        await message.answer(str(error))
+        await ask_field(message, state, draft, prompt=str(error))
         return
+    draft.pop("calendar_day", None)
     values = draft["values"]
     changes = {field: value}
     if field == "due_date" and value is None:
@@ -219,7 +275,7 @@ async def accept_value(message, state, draft, value):
     fields = draft["fields"]
     start = fields.index(field) + 1
     for next_field in fields[start:]:
-        if applicable(next_field, values):
+        if next_field not in values and applicable(next_field, values):
             draft["field"] = next_field
             await ask_field(message, state, draft)
             return

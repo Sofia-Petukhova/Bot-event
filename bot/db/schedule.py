@@ -148,7 +148,7 @@ def entries_between(
     start = date.fromisoformat(start_day)
     end = date.fromisoformat(end_day)
     if end < start:
-        raise ValueError("Конец периода предшествует началу.")
+        raise ValueError("Дата окончания не может быть раньше даты начала.")
     first, last = start.isoformat(), end.isoformat()
     if tz:
         paths = conn.execute(
@@ -255,7 +255,10 @@ def move(
     last = _display_until(row, row["until_day"], tz)
     until = _optional_date(last) or date.max
     if target > until:
-        raise ValueError("Новая дата выходит за пределы серии.")
+        raise ValueError(
+            f'Повторы заканчиваются {last}. Нажмите "Исправить" '
+            "и выберите этот день или более раннюю дату."
+        )
 
     continuation = conn.execute(
         """
@@ -352,7 +355,9 @@ def edit_entry(
                 conn, owner, entry_id, original_day, tz
             )["start"]
     if fields.keys() - set(_EDITABLE_FIELDS):
-        raise ValueError("Это поле нельзя изменить через редактор карточки.")
+        raise ValueError(
+            'Чтобы изменить дату или время начала, нажмите "Перенести".'
+        )
     if "title" in fields:
         validate_title(fields["title"])
     if "end" in fields:
@@ -360,7 +365,9 @@ def edit_entry(
             raise ValueError("Время окончания можно изменить только у пары.")
         end = local_time(fields["end"])
         if end == local_time(visible_start):
-            raise ValueError("Время начала и окончания должны различаться.")
+            raise ValueError(
+                "Начало и конец пары совпадают. Выберите другое время."
+            )
         base_end = shifted_end(visible_start, format_time(end), row["start"])
         fields = {**fields, "end": base_end}
     if fields:
@@ -510,7 +517,9 @@ def rebase(conn, owner, old, new):
 
 def _validate_scope(scope):
     if scope not in ("one", "following"):
-        raise ValueError("Неизвестная область изменения.")
+        raise ValueError(
+            "Выберите, что изменить: только эту запись или все начиная с нее."
+        )
 
 
 def _find_entry(conn, owner, entry_id):
@@ -534,9 +543,9 @@ def _find_occurrence(conn, owner, entry_id, day):
     ).fetchone()
     if exception is not None:
         if exception["moved_day"] is None:
-            raise LookupError("Вхождение уже отменено.")
+            raise LookupError("Эта запись уже отменена.")
     elif not _is_active(row, day):
-        raise LookupError("Вхождение не найдено.")
+        raise LookupError("На эту дату запись не найдена.")
     return row, exception
 
 

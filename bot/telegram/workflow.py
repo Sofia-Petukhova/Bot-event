@@ -1,7 +1,13 @@
 from . import forms
 from .calendar import parse_day
 from .navigation import ZONES
-from .views import entry_key, main_keyboard
+from .views import (
+    MAIN_MENU_LABEL,
+    entry_key,
+    inline,
+    main_keyboard,
+    saved_message,
+)
 
 
 class Workflow:
@@ -10,17 +16,26 @@ class Workflow:
         self.navigation = navigation
         self.records = records
 
-    async def start_new(self, message, state, kind):
+    async def start_new(self, message, state, kind, day=None):
+        current = (await state.get_data()).get("flow", {})
+        if current.get("mode") in {"task", "entry", "move", "cancel"}:
+            if current.get("phase") == "field" and current["field"] == "title":
+                return "Я уже жду название. Напишите его в чате."
+            return f'Закончите текущий шаг или нажмите "{MAIN_MENU_LABEL}".'
         is_task = kind == "task"
         fields = forms.TASK_FIELDS if is_task else forms.ENTRY_FIELDS[kind]
+        values = {}
+        if day is not None:
+            values["due_date" if is_task else "day"] = day.isoformat()
         draft = {
             "mode": "task" if is_task else "entry",
             "kind": kind,
-            "values": {},
+            "values": values,
             "fields": fields,
             "field": fields[0],
         }
         await forms.ask_field(message, state, draft)
+        return None
 
     async def selected_day(
         self, message, state, draft, owner, local_now, value
@@ -31,11 +46,21 @@ class Workflow:
         try:
             day = parse_day(value)
         except ValueError as error:
-            await message.answer(str(error))
+            await forms.store_phase(state, draft, "browse")
+            rows = [
+                [forms.flow_button(draft, "Открыть календарь", "picker")],
+                [forms.flow_button(draft, MAIN_MENU_LABEL, "close")],
+            ]
+            await message.answer(str(error), reply_markup=inline(rows))
             return
         await state.clear()
         await self.navigation.agenda(
-            message, owner, day, local_now, kind=draft.get("kind")
+            message,
+            owner,
+            day,
+            local_now,
+            kind=draft.get("kind"),
+            from_calendar=True,
         )
 
     async def confirm(self, message, state, draft, owner):
@@ -75,7 +100,10 @@ class Workflow:
                 )
                 if current is None:
                     await state.clear()
-                    return "Вхождение изменилось. Откройте сводку заново."
+                    return (
+                        "Расписание изменилось. Откройте нужную дату "
+                        "и выберите запись заново."
+                    )
                 if mode == "move":
                     self.app.move(
                         owner,
@@ -94,7 +122,7 @@ class Workflow:
                     )
         except LookupError:
             await state.clear()
-            return "Запись недоступна. Откройте список заново."
+            return "Не могу найти запись. Откройте список заново."
         except ValueError as error:
             await message.answer(f"Не удалось сохранить изменения. {error}")
             await forms.show_review(message, state, draft)
@@ -102,13 +130,9 @@ class Workflow:
 
         # Discard the token even if sending the confirmation fails.
         await state.clear()
-        results = {
-            "task": "Дело сохранено.",
-            "entry": "Запись сохранена.",
-            "move": "Запись перенесена.",
-            "cancel": "Запись отменена.",
-        }
-        await message.answer(results[mode], reply_markup=main_keyboard())
+        await message.answer(
+            saved_message(draft), reply_markup=main_keyboard()
+        )
         return None
 
     async def flow_callback(self, message, state, owner, zone, draft, payload):
@@ -125,7 +149,12 @@ class Workflow:
             return "Сначала укажите часовой пояс."
         elif action == "abort":
             await state.clear()
-            await message.answer("Ввод отменён.", reply_markup=main_keyboard())
+            text = (
+                "Часовой пояс не изменен."
+                if phase == "zone"
+                else "Вы вернулись в главное меню без сохранения изменений."
+            )
+            await message.answer(text, reply_markup=main_keyboard())
         elif (
             phase == "scope"
             and action == "scope"
@@ -169,13 +198,19 @@ class Workflow:
         if action == "value" and len(args) == 1:
             await self.select_value(message, state, draft, args[0])
             return
+        if draft["phase"] == "browse" or field in forms.DATE_FIELDS:
+            await self.calendar_callback(
+                message, state, owner, zone, draft, action, args
+            )
+
+    async def calendar_callback(
+        self, message, state, owner, zone, draft, action, args
+    ):
         phase = draft["phase"]
-        if phase != "browse" and field not in forms.DATE_FIELDS:
-            return
         local_now = self.navigation.local_now(zone)
         if action == "month" and len(args) == 1:
             await self.navigation.show_picker(
-                message, draft, parse_day(args[0])
+                message, state, draft, parse_day(args[0])
             )
         elif action == "day" and len(args) == 1:
             await self.selected_day(
@@ -189,13 +224,15 @@ class Workflow:
                 await message.answer(
                     "Календарь закрыт.", reply_markup=main_keyboard()
                 )
-        elif field in forms.DATE_FIELDS and action == "picker":
-            values = draft["values"]
-            value = values.get(field) or draft.get("entry", {}).get("day")
-            if field == "until" and forms.until_needs_replacement(values):
-                value = values["day"]
+        elif action == "picker":
+            value = draft.get("calendar_day")
+            if not value and phase == "field":
+                field, values = draft["field"], draft["values"]
+                value = values.get(field) or draft.get("entry", {}).get("day")
+                if field == "until" and forms.until_needs_replacement(values):
+                    value = values["day"]
             day = parse_day(value) if value else local_now.date()
-            await self.navigation.show_picker(message, draft, day)
+            await self.navigation.show_picker(message, state, draft, day)
 
     async def select_value(self, message, state, draft, value):
         field = draft.get("field")

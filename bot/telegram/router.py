@@ -4,11 +4,19 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from . import forms
+from . import forms, zone_change
 from .calendar import parse_day
 from .navigation import Navigation
 from .records import Records, parse_id
-from .views import MAIN_BUTTONS, SECTION_LABELS, TIMEZONE_BUTTON
+from .views import (
+    ADD_BUTTONS,
+    MAIN_BUTTONS,
+    PLAN_BUTTON,
+    RESTART_BUTTON,
+    SECTION_LABELS,
+    TIMEZONE_BUTTON,
+    main_keyboard,
+)
 from .workflow import Workflow
 
 MENU = {label for row in MAIN_BUTTONS for label in row}
@@ -27,9 +35,15 @@ class TelegramDialogs:
         draft = (await state.get_data()).get("flow", {})
         phase = draft.get("phase")
         value = message.text.strip() if message.text else ""
-        if phase in {"zone_method", "zone_confirm"}:
-            await message.answer(
-                "Выберите действие под сообщением о смене пояса."
+        if value == RESTART_BUTTON and phase != "field":
+            await self.navigation.start(message, state)
+            return
+        if phase == "zone_method":
+            await zone_change.choose_strategy(message, state, draft)
+            return
+        if phase == "zone_confirm":
+            await zone_change.confirm_strategy(
+                message, state, draft, draft["method"]
             )
             return
         if phase == "zone" and value not in MENU:
@@ -46,13 +60,7 @@ class TelegramDialogs:
             return
         local_now = self.navigation.local_now(zone)
         if phase == "field":
-            field = draft["field"]
-            if field == "period" or (
-                field == "lesson_type" and not draft.get("custom")
-            ):
-                await message.answer("Выберите значение кнопкой под вопросом.")
-            else:
-                await forms.accept_value(message, state, draft, value)
+            await forms.accept_text(message, state, draft, value)
             return
         if phase == "browse" and value not in MENU:
             await self.workflow.selected_day(
@@ -70,7 +78,7 @@ class TelegramDialogs:
             await self.navigation.agenda(
                 message, owner, local_now.date(), local_now, today=True
             )
-        elif value == "Выбрать дату":
+        elif value == PLAN_BUTTON:
             await self.navigation.calendar(
                 message, state, {}, local_now.date()
             )
@@ -89,7 +97,7 @@ class TelegramDialogs:
             )
         else:
             description = (
-                "Выберите действие кнопкой под последним сообщением."
+                "Нажмите одну из кнопок под моим предыдущим сообщением."
                 if phase
                 else "Выберите раздел в меню."
             )
@@ -105,7 +113,7 @@ class TelegramDialogs:
             result = (
                 str(error)
                 if isinstance(error, ValueError)
-                else "Запись недоступна."
+                else "Не могу найти запись. Откройте список заново."
             )
         finally:
             await callback.answer(result)
@@ -123,17 +131,20 @@ class TelegramDialogs:
         if action == "done" and len(payload) == 1 and zone:
             if self.app.complete(owner, parse_id(payload[0])):
                 return "✅ Выполнено"
-            return "Дело уже выполнено или недоступно."
+            return 'Дела нет в списке открытых. Проверьте "Выполненные".'
         if not isinstance(message, Message):
-            return "Кнопка недоступна."
+            return "Откройте раздел заново и попробуйте еще раз."
         if action == "f" and len(payload) >= 2:
             if draft.get("token") != payload[0]:
-                return "Эта кнопка уже не действует."
+                return (
+                    "Эта кнопка уже не действует. "
+                    "Продолжите с последнего шага."
+                )
             return await self.route_flow(
                 message, state, owner, zone, draft, payload[1:]
             )
         if not zone:
-            return "Сначала укажите часовой пояс через /start."
+            return "Отправьте /start и выберите часовой пояс."
         local_now = self.navigation.local_now(zone)
         return await self.menu_callback(
             message, state, owner, local_now, action, payload
@@ -155,8 +166,18 @@ class TelegramDialogs:
     async def menu_callback(
         self, message, state, owner, local_now, action, payload
     ):
-        if action == "new" and payload in (["task"], ["class"], ["event"]):
-            await self.workflow.start_new(message, state, payload[0])
+        if action == "menu" and not payload:
+            await state.clear()
+            await message.answer("Главное меню", reply_markup=main_keyboard())
+        elif (
+            action == "new"
+            and len(payload) in (1, 2)
+            and payload[0] in ADD_BUTTONS
+        ):
+            day = parse_day(payload[1]) if len(payload) == 2 else None
+            return await self.workflow.start_new(
+                message, state, payload[0], day
+            )
         elif action == "tasks" and payload in (["open"], ["done"]):
             await state.clear()
             await self.navigation.task_list(

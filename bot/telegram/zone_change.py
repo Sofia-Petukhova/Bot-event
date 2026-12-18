@@ -4,7 +4,7 @@ from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 from . import forms
-from .views import inline
+from .views import MAIN_MENU_LABEL, inline
 
 OPTIONS = {
     "instant": "✈️ Перевести время записей",
@@ -41,13 +41,17 @@ def preview(old, new, now, labels):
     )
 
 
+def cancel_label(draft):
+    return "Отмена" if draft.get("onboarding") else MAIN_MENU_LABEL
+
+
 async def choose_strategy(message, state, draft):
     await forms.store_phase(state, draft, "zone_method")
     rows = [
         [forms.flow_button(draft, label, "method:" + key)]
         for key, label in OPTIONS.items()
     ]
-    rows.append([forms.flow_button(draft, "Отмена", "cancel")])
+    rows.append([forms.flow_button(draft, cancel_label(draft), "cancel")])
     await message.answer(draft["preview"], reply_markup=inline(rows))
 
 
@@ -72,7 +76,7 @@ async def confirm_strategy(message, state, draft, mode):
     buttons = [
         ("Подтвердить", "confirm"),
         ("Назад", "back"),
-        ("Отмена", "cancel"),
+        (cancel_label(draft), "cancel"),
     ]
     rows = [
         [forms.flow_button(draft, label, action)] for label, action in buttons

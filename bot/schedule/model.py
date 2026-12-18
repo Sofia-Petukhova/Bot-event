@@ -18,7 +18,7 @@ _CLOCK_DATE = date(2000, 1, 1)
 def local_time(value: str) -> time:
     parsed = time.fromisoformat(value)
     if parsed.tzinfo is not None:
-        raise ValueError("Укажите местное время без смещения.")
+        raise ValueError("Напишите только местное время, например 09:30.")
     return parsed
 
 
@@ -48,15 +48,20 @@ def validate_entry(
 ) -> None:
     validate_title(title)
     if kind not in ("class", "event"):
-        raise ValueError("Неизвестный вид записи.")
+        raise ValueError("Выберите, что добавить: пару или мероприятие.")
     if not period_allowed(kind, period):
-        raise ValueError("Этот период повторения недоступен для записи.")
+        raise ValueError("Выберите другой вариант повтора.")
     if until is not None and until < first:
-        raise ValueError("Последний день серии предшествует первому.")
+        raise ValueError(
+            f"Повторы начинаются {first}. "
+            "Выберите этот день или более позднюю дату."
+        )
     if kind == "class" and end is None:
         raise ValueError("Укажите время окончания пары.")
     if end is not None and end == start:
-        raise ValueError("Время начала и окончания должны различаться.")
+        raise ValueError(
+            "Начало и конец пары совпадают. Выберите другое время."
+        )
 
 
 def shifted_end(start: str, end: str | None, new_start: str) -> str | None:

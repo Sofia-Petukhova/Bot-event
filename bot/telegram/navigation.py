@@ -1,5 +1,5 @@
 from datetime import datetime
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, available_timezones
 
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, ReplyKeyboardRemove
@@ -7,7 +7,11 @@ from aiogram.types import Message, ReplyKeyboardRemove
 from . import forms, zone_change
 from .calendar import month_picker
 from .views import (
-    ENTRY_ADD,
+    ADD_BUTTONS,
+    CLASSES_BUTTON,
+    MAIN_MENU_BUTTON,
+    PLAN_BUTTON,
+    RESTART_BUTTON,
     SECTION_LABELS,
     button_text,
     entry_caption,
@@ -20,17 +24,19 @@ from .views import (
 )
 
 WELCOME = (
-    "Привет! Я «Зачётный план». Помогу составить расписание "
+    'Привет! Я "Зачетный план". Помогу составить расписание '
     "и напомню о важных делах и встречах.\n\n"
-    "«Сегодня» — расписание дня и срочные дела.\n"
-    "«Выбрать дату» — планы на любой день.\n"
-    "«Расписание» — добавляйте и переносите пары.\n"
-    "«Дела» — задавайте сроки и отмечайте выполненные задачи.\n"
-    "«Мероприятия» — встречи и консультации.\n"
-    "«Часовой пояс» — смена города и местного времени.\n\n"
+    '"Сегодня" - планы на сегодня и просроченные дела.\n'
+    f'"{PLAN_BUTTON}" - выберите день и добавьте дело, пару или встречу.\n'
+    f'"{CLASSES_BUTTON}" - добавляйте и переносите пары.\n'
+    '"Дела" - добавляйте дела, указывайте сроки и отмечайте выполненные.\n'
+    '"Мероприятия" - встречи и консультации.\n'
+    '"Часовой пояс" - выберите город или измените часовой пояс.\n'
+    f'"{RESTART_BUTTON}" - вернуться к приветствию и выбору пояса.\n\n'
     "Сначала выберите часовой пояс, чтобы напоминания приходили вовремя."
 )
 KRASNOYARSK = "Asia/Krasnoyarsk"
+ZONE_NAMES = frozenset(available_timezones())
 ZONES = {
     "Europe/Kaliningrad": "Калининград",
     "Europe/Moscow": "Москва",
@@ -120,7 +126,7 @@ class Navigation:
             },
         )
 
-    async def choose_zone(self, message, state, draft):
+    async def choose_zone(self, message, state, draft, *, error=None):
         await forms.store_phase(state, draft, "zone")
         buttons = [
             forms.flow_button(draft, label, f"zone:{zone}")
@@ -131,49 +137,52 @@ class Navigation:
             end = start + 2
             rows.append(buttons[start:end])
         if draft.get("mode") == "timezone":
-            rows.append([forms.flow_button(draft, "Отменить ввод", "abort")])
+            rows.append([forms.menu_button(draft)])
         name = draft["suggested"]
         current = self.local_now(name)
         offset = current.strftime("%z")
-        await message.answer(
+        prompt = (
             f"{ZONES.get(name, name)} · {current:%H:%M} "
             f"(UTC{offset[:3]}:{offset[3:]})\n"
-            "Выберите город или введите часовой пояс IANA, "
-            "например Europe/Moscow.",
-            reply_markup=inline(rows),
+            "Выберите город, где сейчас такое же время, как у вас.\n"
+            "Можно также написать название часового пояса латиницей, "
+            "например Europe/Moscow."
         )
+        await message.answer(error or prompt, reply_markup=inline(rows))
 
     async def save_zone(self, message, state, owner, zone):
-        try:
-            tz = ZoneInfo(zone)
-        except (ValueError, ZoneInfoNotFoundError):
-            await message.answer(
-                "Не удалось найти этот пояс. Проверьте название IANA."
+        draft = (await state.get_data()).get("flow", {})
+        if zone not in ZONE_NAMES:
+            await self.choose_zone(
+                message,
+                state,
+                draft,
+                error="Не удалось найти этот часовой пояс. "
+                "Выберите город кнопкой ниже или введите название "
+                "часового пояса латиницей, например Europe/Moscow.",
             )
             return
-        draft = (await state.get_data()).get("flow", {})
         saved = self.app.zone(owner)
         if not saved:
-            self.app.set_zone(owner, tz.key)
-        elif saved != tz.key:
+            self.app.set_zone(owner, zone)
+        elif saved != zone:
             counts = self.app.zone_counts(owner)
             if any(counts.values()):
                 draft.update(
-                    zone=tz.key,
+                    zone=zone,
                     previous=saved,
                     counts=counts,
                     route=(
-                        f"{ZONES.get(saved, saved)} → "
-                        f"{ZONES.get(tz.key, tz.key)}"
+                        f"{ZONES.get(saved, saved)} → {ZONES.get(zone, zone)}"
                     ),
                     preview=zone_change.preview(
-                        saved, tz.key, self.app.clock(), ZONES
+                        saved, zone, self.app.clock(), ZONES
                     ),
                 )
                 await zone_change.choose_strategy(message, state, draft)
                 return
-            self.app.change_zone(owner, tz.key, "instant")
-        await self.zone_saved(message, state, tz.key)
+            self.app.change_zone(owner, zone, "instant")
+        await self.zone_saved(message, state, zone)
 
     async def zone_action(self, message, state, owner, draft, payload):
         if payload == ["cancel"]:
@@ -181,7 +190,7 @@ class Navigation:
                 return await self.start_for_owner(message, state, owner)
             await state.clear()
             await message.answer(
-                "Часовой пояс не изменён.", reply_markup=main_keyboard()
+                "Часовой пояс не изменен.", reply_markup=main_keyboard()
             )
         elif draft["phase"] == "zone_method":
             if (
@@ -210,21 +219,25 @@ class Navigation:
         await state.clear()
         current = self.local_now(zone).strftime("%H:%M")
         result = {
-            "instant": "\nЗаписи переведены на местное время.",
-            "local": "\nДаты и часы записей сохранены.",
+            "instant": "\nРасписание и сроки переведены на местное время.",
+            "local": "\nДаты и время в расписании и делах остались прежними.",
         }.get(method, "")
         await message.answer(
-            f"Часовой пояс сохранён. {ZONES.get(zone, zone)} · {current}."
+            f"Часовой пояс сохранен. {ZONES.get(zone, zone)} · {current}."
             f"{result}",
             reply_markup=main_keyboard(),
         )
 
     async def calendar(self, message, state, draft, day):
-        await forms.store_phase(state, draft, "browse")
-        await self.show_picker(message, draft, day)
+        draft["phase"] = "browse"
+        await self.show_picker(message, state, draft, day)
 
-    async def show_picker(self, message, draft, day):
-        month, markup = month_picker(day, draft["token"])
+    async def show_picker(self, message, state, draft, day):
+        draft["calendar_day"] = day.isoformat()
+        await forms.store_phase(state, draft, draft["phase"])
+        month, markup = month_picker(
+            day, draft["token"], in_form=draft["phase"] == "field"
+        )
         await message.answer(
             f"{month}\nВыберите день или введите дату в формате ГГГГ-ММ-ДД.",
             reply_markup=markup,
@@ -239,24 +252,35 @@ class Navigation:
                 if done
                 else ("Выполненные", "tasks:done")
             ],
-            [("Добавить дело", "new:task")],
+            [(ADD_BUTTONS["task"], "new:task")],
+            [MAIN_MENU_BUTTON],
         ]
         if not tasks:
-            await message.answer(
-                f"{title}\nСписок пуст.", reply_markup=inline(controls)
+            empty = (
+                "Выполненных дел пока нет."
+                if done
+                else "Открытых дел пока нет."
             )
+            await message.answer(empty, reply_markup=inline(controls))
             return
         items = task_items(tasks, local_now)
         await send_list(message, [(title, items)], controls)
 
     async def agenda(
-        self, message, owner, day, local_now, today=False, kind=None
+        self,
+        message,
+        owner,
+        day,
+        local_now,
+        today=False,
+        kind=None,
+        *,
+        from_calendar=False,
     ):
         day_text = day.isoformat()
-        controls = [[("Выбрать дату", f"pick:{kind or 'all'}:{day_text}")]]
+        controls = day_controls(day_text, kind, from_calendar)
         task_sections = []
         if kind:
-            controls.insert(0, [(ENTRY_ADD[kind], f"new:{kind}")])
             entries = [
                 entry
                 for entry in self.app.entries(owner, day_text)
@@ -284,11 +308,31 @@ class Navigation:
         ]
         heading = SECTION_LABELS.get(kind, "Пары и мероприятия")
         if not items and not any(rows for _, rows in task_sections):
+            empty = {
+                "class": "На этот день пар нет.",
+                "event": "На этот день мероприятий нет.",
+                None: "На эту дату ничего не запланировано.",
+            }
             await message.answer(
-                f"{day_text}\nНа эту дату ничего не запланировано.",
+                f"{day_text}\n{empty[kind]}",
                 reply_markup=inline(controls),
             )
             return
         title = f"{day_text} · {heading}" if items else day_text
         section = (title, items or [("Нет пар и мероприятий.", None)])
         await send_list(message, [section, *task_sections], controls)
+
+
+def day_controls(day, kind, from_calendar):
+    if kind and not from_calendar:
+        # A section opened from the menu has no selected date yet.
+        return [
+            [(ADD_BUTTONS[kind], f"new:{kind}")],
+            [(PLAN_BUTTON, f"pick:{kind}:{day}")],
+            [MAIN_MENU_BUTTON],
+        ]
+    kinds = (kind,) if kind else ADD_BUTTONS
+    rows = [[(ADD_BUTTONS[key], f"new:{key}:{day}")] for key in kinds]
+    rows.append([("Выбрать другую дату", f"pick:{kind or 'all'}:{day}")])
+    rows.append([MAIN_MENU_BUTTON])
+    return rows

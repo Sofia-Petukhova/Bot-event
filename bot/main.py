@@ -106,7 +106,7 @@ async def run_planner(bot) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Зачётный план")
+    parser = argparse.ArgumentParser(description="Зачетный план")
     parser.add_argument(
         "--check", action="store_true", help="Проверить подключение и выйти"
     )
