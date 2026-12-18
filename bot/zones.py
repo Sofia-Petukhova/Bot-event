@@ -25,7 +25,10 @@ def convert(day, clock, source, target):
     try:
         return parts(at(day, clock, source).astimezone(ZoneInfo(target)))
     except OverflowError as error:
-        raise ValueError("Дата выходит за пределы календаря.") from error
+        raise ValueError(
+            "Не могу показать эту дату в новом часовом поясе. "
+            "Выберите другую дату."
+        ) from error
 
 
 def series_moment(day, clock, zone, path):

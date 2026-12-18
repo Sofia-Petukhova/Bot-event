@@ -46,7 +46,7 @@ def test_upgrade_legacy_tasks_is_repeatable(tmp_path):
                 due_date TEXT,due_time TEXT,done INTEGER,completed_at TEXT
             );
             INSERT INTO tasks VALUES
-                (1,1,'Отчёт','2026-12-20','10:00',0,NULL),
+                (1,1,'Отчет','2026-12-20','10:00',0,NULL),
                 (2,2,'Работа','2026-12-20','10:00',0,NULL);
         """)
     app = build_app(path, lambda: NOW)
@@ -58,7 +58,7 @@ def test_upgrade_legacy_tasks_is_repeatable(tmp_path):
 
 def test_travel_keeps_actual_alert_time_and_updates_message(planner):
     app = planner
-    app.save_entry(1, "event", "Планёрка", DAY, "11:00")
+    app.save_entry(1, "event", "Планерка", DAY, "11:00")
     app.change_zone(1, KRS, "instant")
     ten_moscow = datetime(2026, 12, 20, 7, tzinfo=timezone.utc)
     alerts = pending(app)
@@ -71,7 +71,7 @@ def test_trip_mixed_origins_and_return(planner, tmp_path):
     app = planner
     for hour in ("10:00", "14:00"):
         app.save_entry(1, "event", "Созвон", DAY, hour, "daily")
-    key = app.save_task(1, "Отчёт", DAY, "23:00")
+    key = app.save_task(1, "Отчет", DAY, "23:00")
     before = [t for t, _ in pending(app)]
     app.change_zone(1, KRS, "instant")
     assert starts(app) == ["14:00", "18:00"]
@@ -92,7 +92,7 @@ def test_trip_mixed_origins_and_return(planner, tmp_path):
 def test_keep_current_wall_times_after_travel(planner):
     app = planner
     app.save_entry(1, "event", "Ночь", DAY, "23:00", "weekly")
-    app.save_task(1, "Отчёт", DAY, "23:00")
+    app.save_task(1, "Отчет", DAY, "23:00")
     app.change_zone(1, KRS, "instant")
     app.change_zone(1, "UTC", "local")
     assert not starts(app)
@@ -124,14 +124,15 @@ def test_exceptions_lesson_and_boundary(planner):
     assert starts(app, NEXT) == ["12:00"]
 
 
-def test_date_only_undated_and_finished(planner):
+@pytest.mark.parametrize("mode", ["instant", "local"])
+def test_date_only_undated_and_finished(planner, mode):
     app = planner
     app.save_task(1, "Дата", DAY)
     app.save_task(1, "Без срока")
     done = app.save_task(1, "Готово", DAY, "23:00")
     app.complete(1, done)
     old = app.tasks(1, done=True)
-    app.change_zone(1, KRS, "instant")
+    app.change_zone(1, KRS, mode)
     assert app.tasks(1, done=True) == old
     assert app.tasks(1)[0]["due_date"] == DAY
     assert app.tasks(1)[1]["due_date"] is None
@@ -162,7 +163,7 @@ def test_sent_alert_does_not_repeat_when_clock_moves_back(tmp_path):
 
 def test_edit_deadline_matching_old_source_after_trip(planner):
     app = planner
-    key = app.save_task(1, "Отчёт", DAY, "10:00")
+    key = app.save_task(1, "Отчет", DAY, "10:00")
     app.change_zone(1, KRS, "instant")
     app.save_task(1, "Проверка", DAY, "14:00", task_id=key)
     assert app.task(1, key)["due_time"] == "14:00"
@@ -174,7 +175,7 @@ def test_edit_deadline_matching_old_source_after_trip(planner):
 
 def test_cancel_tail_compares_moved_slots_in_one_zone(planner):
     app = planner
-    key = app.save_entry(1, "event", "Планёрка", DAY, "10:00", "weekly")
+    key = app.save_entry(1, "event", "Планерка", DAY, "10:00", "weekly")
     app.change_zone(1, KRS, "instant")
     # 13:00 in Krasnoyarsk precedes the 14:00 meeting from Moscow.
     app.move(1, key, "2026-12-27", DAY, "13:00", "one")
@@ -186,7 +187,7 @@ def test_cancel_tail_compares_moved_slots_in_one_zone(planner):
 
 def test_move_future_and_preserve_existing_exceptions(planner):
     app = planner
-    key = app.save_entry(1, "event", "Планёрка", DAY, "23:00", "daily")
+    key = app.save_entry(1, "event", "Планерка", DAY, "23:00", "daily")
     app.move(1, key, "2026-12-22", "2026-12-23", "18:00", "one")
     app.cancel(1, key, "2026-12-24", "one")
     app.change_zone(1, KRS, "instant")

@@ -296,7 +296,7 @@ def test_zone_choice_and_confirmation_repeat_after_text(tmp_path):
         await chat.send("Mars/City")
         await chat.press("Красноярск")
         await chat.send("Сегодня")
-        await chat.press("✈️ Перевести время записей")
+        await chat.press("✈️ Я в поездке")
         confirm = chat.button("Подтвердить")
         await chat.send("Да")
         assert chat.button("Подтвердить") != confirm
@@ -336,9 +336,18 @@ def test_restart_blocks_menu_and_old_callbacks_until_zone_choice(tmp_path):
         assert "не действует" in chat.bot.requests[-1].text
         await chat.press("Красноярск")
         assert app.zone(12) == "Europe/Moscow"
-        assert "10:00 → 14:00" in chat.messages[-1].text
-        await chat.press("✈️ Перевести время записей")
-        assert "Дела — 1" in chat.messages[-1].text
+        prompt = chat.messages[-1]
+        assert prompt.parse_mode == "HTML"
+        assert "Москва → Красноярск (+4 часа)" in prompt.text
+        assert "в 14:00" in prompt.text
+        assert "за час придет в 13:00" in prompt.text
+        assert "за час придет в 09:00" in prompt.text
+        assert "В каждом случае новые записи" in prompt.text
+        assert "У дел без точного времени дата не изменится" in prompt.text
+        assert "накануне и в указанный день в 09:00" in prompt.text
+        await chat.press("✈️ Я в поездке")
+        assert "Открытые дела со сроком - 1" in chat.messages[-1].text
+        assert "повторений" not in chat.messages[-1].text
         await chat.press("Подтвердить")
         assert app.zone(12) == "Asia/Krasnoyarsk"
         assert app.tasks(12)[0]["due_time"] == "14:00"
@@ -431,7 +440,7 @@ def test_restart_button_reopens_welcome_and_preserves_tasks(tmp_path):
         assert [button.text for button in keyboard[-1]] == ["Начать заново"]
         await chat.send("Часовой пояс")
         await chat.press("Красноярск")
-        await chat.press("✈️ Перевести время записей")
+        await chat.press("✈️ Я в поездке")
         old_confirm = chat.button("Подтвердить")
         await chat.send(keyboard[-1][0].text)
         assert chat.messages[-2].text == greeting
@@ -461,7 +470,11 @@ def test_timezone_change_requires_fresh_confirmation(tmp_path):
         assert "город" in chat.messages[-1].text
         await chat.press("Москва")
         assert app.zone(12) == "UTC"
-        await chat.press("✈️ Перевести время записей")
+        await chat.press("✈️ Я в поездке")
+        assert (
+            "Если пара или мероприятие повторяется, время изменится "
+            "сразу для всех повторений."
+        ) in chat.messages[-1].text
         old = chat.button("Подтвердить")
         await chat.press("Назад")
         await chat.press("Главное меню")
@@ -469,8 +482,11 @@ def test_timezone_change_requires_fresh_confirmation(tmp_path):
         assert app.zone(12) == "UTC"
         await chat.send("/timezone")
         await chat.send("Europe/Moscow")
-        await chat.press("🕐 Оставить время без изменений")
-        assert "Мероприятия — 1" in chat.messages[-1].text
+        await chat.press("🕐 Я ошибся с часовым поясом")
+        assert "Мероприятия - 1" in chat.messages[-1].text
+        assert (
+            "время останется прежним для всех повторений."
+        ) in chat.messages[-1].text
         await chat.press("Подтвердить")
         assert app.zone(12) == "Europe/Moscow"
         assert app.entries(12, "2030-01-02")[0]["start"] == "10:00"
@@ -615,14 +631,14 @@ def test_zone_cancel_returns_to_start_only_during_onboarding(tmp_path):
         assert "Главное меню" not in chat.labels()
         await chat.press("Красноярск")
         assert "Главное меню" not in chat.labels()
-        await chat.press("✈️ Перевести время записей")
+        await chat.press("✈️ Я в поездке")
         assert "Главное меню" not in chat.labels()
         await chat.press("Отмена")
         assert "Использовать" in chat.messages[-1].text
         await chat.press("Да")
         await chat.send("Часовой пояс")
         await chat.press("Красноярск")
-        await chat.press("✈️ Перевести время записей")
+        await chat.press("✈️ Я в поездке")
         await chat.press("Назад")
         assert "Отмена" not in chat.labels()
         await chat.press("Главное меню")

@@ -126,7 +126,9 @@ class App:
         """Replan future reminders only after explicit confirmation."""
         ZoneInfo(tz)
         if mode not in STRATEGIES:
-            raise ValueError("Неизвестный способ смены часового пояса.")
+            raise ValueError(
+                "Выберите, перевести время записей или оставить его как есть."
+            )
         with self.db.transaction(write=True) as conn:
             old = self.profiles.zone(conn, owner)
             if old == tz:
