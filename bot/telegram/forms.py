@@ -1,6 +1,8 @@
 import re
 from secrets import token_hex
 
+from aiogram.exceptions import TelegramBadRequest
+
 from bot.schedule import period_allowed
 
 from .calendar import parse_day
@@ -28,6 +30,8 @@ ENTRY_EDITS = {
 MOVE_FIELDS = ("new_day", "new_start")
 DATE_FIELDS = ("day", "due_date", "until", "new_day")
 TIME_FIELDS = ("start", "end", "due_time", "new_start")
+HOURS = tuple(f"{i:02}" for i in range(24))
+MINUTES = tuple(f"{i:02}" for i in range(60))
 OPTIONAL = (
     "due_date",
     "due_time",
@@ -66,14 +70,20 @@ PROMPTS = {
         "Этот день тоже учитывается. "
         'Если даты окончания нет, нажмите "Пропустить".'
     ),
-    "start": "Напишите время начала, например 09:30.",
-    "end": ("Во сколько закончится пара? Напишите время, например 11:30."),
+    "start": "Выберите время начала или напишите его, например 09:30.",
+    "end": (
+        "Во сколько закончится пара? "
+        "Выберите время или напишите его, например 11:30."
+    ),
     "due_time": (
         "К какому времени нужно закончить дело?\n"
-        "Напишите время, например 18:30. "
+        "Выберите время или напишите его, например 18:30. "
         'Нажмите "Пропустить", чтобы оставить срок до конца дня.'
     ),
-    "new_start": ("На какое время перенести? Напишите время, например 14:30."),
+    "new_start": (
+        "На какое время перенести? "
+        "Выберите время или напишите его, например 14:30."
+    ),
     "room": "В какой аудитории пройдет пара?",
     "teacher": "Кто ведет пару? Напишите имя или фамилию преподавателя.",
     "lesson_type": "Выберите тип занятия.",
@@ -124,6 +134,8 @@ def field_keyboard(draft):
     rows = []
     if field in DATE_FIELDS:
         rows.append([flow_button(draft, "Открыть календарь", "picker")])
+    elif field in TIME_FIELDS:
+        rows.append([flow_button(draft, "Выбрать время", "time")])
     elif field == "period":
         rows.extend(
             [flow_button(draft, label, f"value:{value}")]
@@ -169,6 +181,53 @@ async def ask_field(message, state, draft, *, prompt=None):
     )
 
 
+def time_keyboard(draft):
+    choosing_hour = draft["hour"] is None
+    action, values = ("hour", HOURS) if choosing_hour else ("minute", MINUTES)
+    buttons = [flow_button(draft, n, f"{action}:{n}") for n in values]
+    rows = [buttons[i : i + 6] for i in range(0, len(buttons), 6)]
+    controls = [flow_button(draft, "Ввести вручную", "manual")]
+    if not choosing_hour:
+        controls.insert(0, flow_button(draft, "К часам", "time"))
+    rows.append(controls)
+    return inline(rows + field_controls(draft))
+
+
+async def show_time_picker(message, state, draft, hour=None):
+    draft["hour"] = hour
+    draft["time_message"] = message.message_id
+    await store_phase(state, draft, "field")
+    label = FIELD_LABELS[draft["field"]]
+    if hour is None:
+        prompt = f"{label}\nВыберите часы."
+    else:
+        prompt = f"{label} {hour}:__\nВыберите минуты."
+    text = f"{prompt}\nМожно ввести время целиком, например 09:30."
+    markup = time_keyboard(draft)
+    try:
+        await message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest:
+        sent = await message.answer(text, reply_markup=markup)
+        draft["time_message"] = sent.message_id
+        await state.set_data({"flow": draft})
+
+
+async def close_time_picker(message, draft, value=None):
+    message_id = draft.pop("time_message", None)
+    draft.pop("hour", None)
+    if message_id is None:
+        return
+    label = FIELD_LABELS[draft["field"]]
+    text = f"{label}: {value}" if value else "Выбор времени закрыт."
+    try:
+        await message.bot.edit_message_text(
+            text, chat_id=message.chat.id, message_id=message_id
+        )
+    except TelegramBadRequest:
+        # A deleted picker should not prevent saving the value.
+        pass
+
+
 async def show_review(message, state, draft):
     await store_phase(state, draft, "review")
     rows = [[flow_button(draft, "Подтвердить", "confirm")]]
@@ -202,7 +261,8 @@ def validate_date_field(field, value, values):
 def validate_time_field(field, value, values):
     if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
         raise ValueError(
-            "Проверьте время. Введите его в формате ЧЧ:ММ, например 09:30."
+            "Проверьте время. Введите его в формате ЧЧ:ММ, например 09:30, "
+            "или выберите кнопкой ниже."
         )
     other_field = {"start": "end", "end": "start"}.get(field)
     if other_field and value == values.get(other_field):
@@ -252,8 +312,10 @@ async def accept_value(message, state, draft, value):
     try:
         value = clean_value(field, value, draft)
     except ValueError as error:
+        await close_time_picker(message, draft)
         await ask_field(message, state, draft, prompt=str(error))
         return
+    await close_time_picker(message, draft, value)
     draft.pop("calendar_day", None)
     values = draft["values"]
     changes = {field: value}

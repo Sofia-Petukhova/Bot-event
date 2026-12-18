@@ -148,6 +148,7 @@ class Workflow:
         elif not zone:
             return "Сначала укажите часовой пояс."
         elif action == "abort":
+            await forms.close_time_picker(message, draft)
             await state.clear()
             text = (
                 "Часовой пояс не изменен."
@@ -198,10 +199,35 @@ class Workflow:
         if action == "value" and len(args) == 1:
             await self.select_value(message, state, draft, args[0])
             return
-        if draft["phase"] == "browse" or field in forms.DATE_FIELDS:
+        if field in forms.TIME_FIELDS:
+            await self.time_callback(message, state, draft, action, args)
+        elif draft["phase"] == "browse" or field in forms.DATE_FIELDS:
             await self.calendar_callback(
                 message, state, owner, zone, draft, action, args
             )
+
+    async def time_callback(self, message, state, draft, action, args):
+        if action == "time" and not args:
+            await forms.show_time_picker(message, state, draft)
+        elif "time_message" not in draft:
+            return
+        elif action == "manual" and not args:
+            await forms.close_time_picker(message, draft)
+            await forms.ask_field(
+                message,
+                state,
+                draft,
+                prompt="Введите время в формате ЧЧ:ММ, например 09:30.",
+            )
+        elif len(args) == 1:
+            value = args[0]
+            hour = draft["hour"]
+            if action == "hour" and hour is None and value in forms.HOURS:
+                await forms.show_time_picker(message, state, draft, value)
+            elif action == "minute" and hour and value in forms.MINUTES:
+                await forms.accept_value(
+                    message, state, draft, f"{hour}:{value}"
+                )
 
     async def calendar_callback(
         self, message, state, owner, zone, draft, action, args

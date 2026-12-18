@@ -1256,6 +1256,7 @@ def test_invalid_date_and_time_keep_the_task_draft():
         await chat.send("2026-02-28")
         await chat.send("24:00")
         assert "ЧЧ:ММ" in chat.messages[-1].text
+        assert chat.button("Выбрать время")
         await chat.send("23:59")
         assert "2026-02-28 23:59" in chat.messages[-1].text
         await chat.press("Исправить")
@@ -1263,5 +1264,164 @@ def test_invalid_date_and_time_keep_the_task_draft():
         await chat.press("Пропустить")
         await chat.press("Подтвердить")
         assert chat.app.saved_tasks == [(12, "План", None, None, None)]
+
+    asyncio.run(scenario())
+
+
+def test_task_pickers_after_errors_and_stale_buttons():
+    async def scenario():
+        chat = Chat(Application())
+        await chat.send("Дела")
+        await chat.press("Добавить дело")
+        await chat.send("План")
+        await chat.send("21.11.2026")
+        await chat.press("Открыть календарь")
+        await chat.press("21")
+        await chat.send("10:60")
+        await chat.press("Выбрать время")
+
+        def numbers():
+            return [
+                button.text
+                for row in chat.messages[-1].reply_markup.inline_keyboard
+                for button in row
+                if button.text.isdigit()
+            ]
+
+        assert numbers() == [f"{i:02}" for i in range(24)]
+        await chat.press("00")
+        assert numbers() == [f"{i:02}" for i in range(60)]
+        old_minute = chat.button("15")
+        await chat.press("К часам")
+        await chat.press("23")
+        await chat.update(callback=old_minute)
+        assert "не действует" in chat.bot.requests[-1].text
+        await chat.press("59")
+        assert "2026-11-21 23:59" in chat.messages[-1].text
+        await chat.press("Исправить")
+        await chat.press("Время")
+        await chat.press("Выбрать время")
+        await chat.press("00")
+        await chat.press("00")
+        await chat.press("Подтвердить")
+        assert chat.app.saved_tasks == [
+            (12, "План", "2026-11-21", "00:00", None)
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_class_pickers_validate_end_and_allow_manual_override():
+    async def scenario():
+        chat = Chat(Application())
+        await chat.send("Расписание пар")
+        await chat.press("Добавить пару")
+        await chat.send("Физика")
+        assert "Выберите дату пары" in chat.messages[-1].text
+        await chat.send("2026-11-25")
+        for _ in range(2):
+            await chat.press("Выбрать время")
+            await chat.press("09")
+            await chat.press("05")
+        assert "Начало и конец пары совпадают" in chat.messages[-1].text
+        await chat.press("Выбрать время")
+        await chat.press("10")
+        await chat.send("11:30")
+        await chat.press("Один раз")
+        for _ in range(3):
+            await chat.press("Пропустить")
+        await chat.press("Подтвердить")
+        entry = chat.app.saved_entries[0][1]
+        assert (entry["start"], entry["end"]) == ("09:05", "11:30")
+
+    asyncio.run(scenario())
+
+
+def test_reopen_calendar_after_bad_date_and_move_by_buttons():
+    async def scenario():
+        chat = Chat(Application())
+        await chat.send("Запланировать")
+        await chat.press("Месяц ›")
+        previous_day = chat.button("31")
+        await chat.send("31/12")
+        await chat.update(callback=previous_day)
+        assert "не действует" in chat.bot.requests[-1].text
+        await chat.press("Открыть календарь")
+        assert "Декабрь 2026" in chat.messages[-1].text
+        await chat.press("‹ Месяц")
+        await chat.press("28")
+        await chat.press("Алгебра · Семинар")
+        await chat.press("Перенести")
+        await chat.press("Только эту пару")
+        await chat.send("2026-12-01")
+        await chat.send("25:10")
+        await chat.press("Выбрать время")
+        await chat.press("16")
+        await chat.press("07")
+        await chat.press("Подтвердить")
+        assert chat.app.moved == [
+            (12, 7, "2026-11-27", "2026-12-01", "16:07", "one")
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_time_picker_manual_entry_and_cancel_for_event():
+    async def scenario():
+        chat = Chat(Application())
+        await chat.send("Мероприятия")
+        await chat.press("Добавить мероприятие")
+        await chat.send("Консультация")
+        assert chat.messages[-1].text == (
+            "Выберите дату мероприятия или введите ее в формате ГГГГ-ММ-ДД."
+        )
+        await chat.press("Открыть календарь")
+        await chat.press("Закрыть")
+        assert "Выберите дату мероприятия" in chat.messages[-1].text
+        await chat.send("2027-01-21")
+        await chat.press("Выбрать время")
+        await chat.press("Ввести вручную")
+        assert "ЧЧ:ММ, например 09:30" in chat.messages[-1].text
+        await chat.send("12.43")
+        await chat.press("Выбрать время")
+        await chat.press("12")
+        await chat.press("43")
+        for _ in range(3):
+            await chat.press("Пропустить")
+        await chat.press("Подтвердить")
+        assert chat.app.saved_entries[0][1]["start"] == "12:43"
+        await chat.send("Мероприятия")
+        await chat.press("Добавить мероприятие")
+        await chat.send("Черновик")
+        await chat.send("2027-01-22")
+        await chat.press("Выбрать время")
+        await chat.press("13")
+        old_minute = chat.button("07")
+        await chat.press("Главное меню")
+        assert chat.messages[-1].reply_markup.keyboard
+        await chat.update(callback=old_minute)
+        assert "не действует" in chat.bot.requests[-1].text
+        assert len(chat.app.saved_entries) == 1
+
+    asyncio.run(scenario())
+
+
+def test_time_picker_can_skip_after_invalid_manual_override():
+    async def scenario():
+        chat = Chat(Application())
+        await chat.send("Дела")
+        await chat.press("Добавить дело")
+        await chat.send("Отчет")
+        await chat.send("2027-01-21")
+        await chat.press("Выбрать время")
+        await chat.press("13")
+        await chat.send("13:90")
+        await chat.press("Выбрать время")
+        await chat.press("07")
+        await chat.press("Пропустить")
+        await chat.press("Подтвердить")
+        assert chat.app.saved_tasks == [
+            (12, "Отчет", "2027-01-21", None, None)
+        ]
 
     asyncio.run(scenario())
